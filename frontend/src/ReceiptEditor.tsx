@@ -10,8 +10,10 @@ import AccountSelect from "./AccountSelect";
 import Diff from "./Diff";
 import { Notice } from "./ui";
 import { confirmEntryDates } from "./confirmEntryDates";
-import type { StockOperation } from "./OperationStatus";
-import OperationStatus from "./OperationStatus";
+import OperationStatus, {
+  updateStockOperation,
+  type StockOperation,
+} from "./OperationStatus";
 import {
   expiryDate,
   type ReceiptDraft,
@@ -54,7 +56,7 @@ export default function ReceiptEditor({
 }: {
   order: ManagedOrder;
   journal: Journal;
-  onChanged: () => Promise<void>;
+  onChanged: (operation?: StockOperation) => Promise<void>;
   onStage?: (draft: ReceiptDraft) => void;
   draft?: ReceiptDraft;
   locked?: boolean;
@@ -238,12 +240,13 @@ export default function ReceiptEditor({
               (previous) =>
                 previous && {
                   ...previous,
-                  operations: previous.operations.map((o) =>
-                    o.id === operation.id ? operation : o,
+                  operations: updateStockOperation(
+                    previous.operations,
+                    operation,
                   ),
                 },
             );
-            await onChanged();
+            await onChanged(operation);
           }}
         />
       )}

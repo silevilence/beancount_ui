@@ -5,6 +5,8 @@ import Orders, { type Order } from "./Orders";
 import OperationStatus, {
   needsSyncReview,
   orderSyncLabel,
+  updateStockOperation,
+  type StockOperation,
 } from "./OperationStatus";
 import ReceiptEditor from "./ReceiptEditor";
 import ReceiptBatch from "./ReceiptBatch";
@@ -40,7 +42,7 @@ export interface ManagedOrder {
   receipt_state: string;
   payment_state: string;
   source_changed: boolean;
-  operations?: { id: string; status: string; error: string }[];
+  operations?: StockOperation[];
 }
 interface Preview {
   request_id: string;
@@ -114,6 +116,7 @@ export default function OrderPage({
   const [mode, setMode] = useState("paid");
   const [items, setItems] = useState<PurchaseItem[]>([blankItem()]);
   const [error, setError] = useState("");
+  const [listError, setListError] = useState("");
   const [message, setMessage] = useState("");
   const { confirm, actionDialog } = useActionDialog();
   const [busy, setBusy] = useState(false);
@@ -204,8 +207,20 @@ export default function OrderPage({
     else localStorage.removeItem(key);
     setPending(p as Pending);
   }
-  async function refresh() {
+  async function refresh(operation?: StockOperation) {
     const id = ++refreshId.current;
+    if (operation) {
+      setRows((current) =>
+        current.map((row) =>
+          row.operations?.some((o) => o.id === operation.id)
+            ? {
+                ...row,
+                operations: updateStockOperation(row.operations, operation),
+              }
+            : row,
+        ),
+      );
+    }
     setLoading(true);
     try {
       const [r, c] = await Promise.all([
@@ -215,9 +230,9 @@ export default function OrderPage({
       if (id !== refreshId.current) return;
       setRows(r);
       setCandidates(c);
-      setError("");
+      setListError("");
     } catch (e) {
-      if (id === refreshId.current) setError(reasonOf(e));
+      if (id === refreshId.current) setListError(reasonOf(e));
     } finally {
       if (id === refreshId.current) setLoading(false);
     }
@@ -225,6 +240,13 @@ export default function OrderPage({
   useEffect(() => {
     void refresh();
   }, [journal.revision]);
+  async function receiptChanged(operation?: StockOperation) {
+    await refresh(operation);
+    await onChanged();
+  }
+  const listFailure = listError && (
+    <Notice tone="error">订单列表刷新失败，请刷新重试。{listError}</Notice>
+  );
   async function work(fn: () => Promise<void>) {
     if (running.current) return;
     running.current = true;
@@ -299,6 +321,7 @@ export default function OrderPage({
         </div>
       </header>
       {error && <Notice tone="error">{error}</Notice>}
+      {tab !== "receipts" && listFailure}
       {message && <Notice>{message}</Notice>}
       <div ref={batchRef}>
         <ReceiptBatch
@@ -306,10 +329,7 @@ export default function OrderPage({
           drafts={receiptDrafts}
           onDraftsChange={saveReceiptDrafts}
           onEdit={openReceipt}
-          onChanged={async () => {
-            await refresh();
-            await onChanged();
-          }}
+          onChanged={receiptChanged}
           onLockChange={setBatchLocked}
         />
       </div>
@@ -677,11 +697,10 @@ export default function OrderPage({
                 tabIndex={0}
               >
                 <h2>订单列表</h2>
+                {listFailure}
                 {loading && !rows.length ? (
                   <Empty>正在读取订单…</Empty>
-                ) : error && !rows.length ? (
-                  <Empty>订单读取失败，请点击「刷新订单」重试。</Empty>
-                ) : !rows.length ? (
+                ) : listError && !rows.length ? null : !rows.length ? (
                   <Empty>
                     尚无收货订单。新建购物订单，或在「认领历史购买」中明确认领。
                   </Empty>
@@ -801,10 +820,7 @@ export default function OrderPage({
                           "已保存到批量收货草稿，可继续填写其他订单，或在上方统一预览。",
                         );
                       }}
-                      onChanged={async () => {
-                        await refresh();
-                        await onChanged();
-                      }}
+                      onChanged={receiptChanged}
                     />
                     {receiptDrafts.some((d) => d.order.id === detail.id) && (
                       <Notice

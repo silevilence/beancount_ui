@@ -1,12 +1,21 @@
 import { useActionDialog } from "./useActionDialog";
-import { useEffect, useRef, useState } from "react";
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { post, reasonOf, type Journal } from "./api";
 import { requestId } from "./requestId";
 import { confirmEntryDates } from "./confirmEntryDates";
 import type { ReceiptDraft } from "./receiptDraft";
 import type { ReceiptPreview } from "./ReceiptEditor";
 import Diff from "./Diff";
-import OperationStatus from "./OperationStatus";
+import OperationStatus, {
+  updateStockOperation,
+  type StockOperation,
+} from "./OperationStatus";
 import { Notice } from "./ui";
 
 interface BatchResult {
@@ -25,6 +34,21 @@ interface Pending {
   preview?: BatchResult;
   uncertain?: boolean;
 }
+
+// 核对可能在离开页面后返回，重新打开的批次也从同一份已保存状态读取。
+const batchChanges = new EventTarget();
+function subscribeToBatch(notify: () => void) {
+  batchChanges.addEventListener("change", notify);
+  return () => batchChanges.removeEventListener("change", notify);
+}
+function parsePending(text: string | null): Pending | null {
+  try {
+    return text ? JSON.parse(text) : null;
+  } catch {
+    return null;
+  }
+}
+
 export default function ReceiptBatch({
   journal,
   drafts,
@@ -37,17 +61,19 @@ export default function ReceiptBatch({
   drafts: ReceiptDraft[];
   onDraftsChange: (drafts: ReceiptDraft[]) => void;
   onEdit: (id: string) => void;
-  onChanged: () => Promise<void>;
+  onChanged: (operation?: StockOperation) => Promise<void>;
   onLockChange: (locked: boolean) => void;
 }) {
   const key = `beancount-ui.receipt-batch.${journal.identity ?? "default"}`;
-  const [pending, setPending] = useState<Pending | null>(() => {
+  function readSnapshot() {
     try {
-      return JSON.parse(localStorage.getItem(key) || "null");
+      return localStorage.getItem(key);
     } catch {
       return null;
     }
-  });
+  }
+  const snapshot = useSyncExternalStore(subscribeToBatch, readSnapshot);
+  const pending = useMemo(() => parsePending(snapshot), [snapshot]);
   const [error, setError] = useState("");
   const { confirm, actionDialog } = useActionDialog();
   const [busy, setBusy] = useState(false);
@@ -58,7 +84,7 @@ export default function ReceiptBatch({
   function persist(value: Pending | null) {
     if (value) localStorage.setItem(key, JSON.stringify(value));
     else localStorage.removeItem(key);
-    setPending(value);
+    batchChanges.dispatchEvent(new Event("change"));
   }
   async function work(action: () => Promise<void>) {
     if (running.current) return;
@@ -172,21 +198,25 @@ export default function ReceiptBatch({
               <OperationStatus
                 operations={r.operations}
                 onChanged={async (operation) => {
-                  const next = {
-                    ...result,
-                    receipts: result.receipts.map((item) =>
+                  const current = parsePending(readSnapshot());
+                  if (current?.preview?.request_id === result.request_id) {
+                    const receipts = current.preview.receipts.map((item) =>
                       item.request_id === r.request_id
                         ? {
                             ...item,
-                            operations: item.operations.map((o) =>
-                              o.id === operation.id ? operation : o,
+                            operations: updateStockOperation(
+                              item.operations,
+                              operation,
                             ),
                           }
                         : item,
-                    ),
-                  };
-                  persist({ ...pending!, preview: next });
-                  await onChanged();
+                    );
+                    persist({
+                      ...current,
+                      preview: { ...current.preview, receipts },
+                    });
+                  }
+                  await onChanged(operation);
                 }}
               />
             </article>

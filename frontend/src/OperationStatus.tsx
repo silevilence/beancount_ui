@@ -15,6 +15,15 @@ export interface StockOperation {
   payload?: Record<string, unknown>;
   open_target_location_id?: number | null;
 }
+export function updateStockOperation(
+  operations: StockOperation[],
+  updated: StockOperation,
+) {
+  return operations.map((operation) =>
+    operation.id === updated.id ? updated : operation,
+  );
+}
+
 export const syncLabels: Record<string, string> = {
   pending: "待同步",
   sending: "正在发送 / 结果待确认",

@@ -154,7 +154,9 @@ export default function StockActionEditor({
         <OperationStatus
           operations={[result]}
           onChanged={async (operation) => {
-            setResult(operation);
+            setResult((current) =>
+              current?.id === operation.id ? operation : current,
+            );
             await onChanged();
           }}
         />

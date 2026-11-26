@@ -5,7 +5,10 @@ import { Chip, Notice } from "./ui";
 import MasterData from "./MasterData";
 import StockLog from "./StockLog";
 import StockActionEditor from "./StockActionEditor";
-import OperationStatus, { type StockOperation } from "./OperationStatus";
+import OperationStatus, {
+  updateStockOperation,
+  type StockOperation,
+} from "./OperationStatus";
 
 export interface Product {
   id: number;
@@ -204,6 +207,7 @@ export default function Inventory({
   const [manage, setManage] = useState(false);
   const [showLog, setShowLog] = useState(false);
   const [operations, setOperations] = useState<StockOperation[]>([]);
+  const refreshSequence = useRef(0);
   const sequence = useRef(0);
   const detailPanel = useRef<HTMLElement>(null);
   const productList = useRef<HTMLElement>(null);
@@ -213,16 +217,20 @@ export default function Inventory({
       detailPanel.current?.scrollIntoView?.({ block: "start" });
   }, [selected?.id]);
   async function refresh() {
+    const seq = ++refreshSequence.current;
     setBusy(true);
     setError("");
     try {
-      setData(await api<InventoryData>("/grocy/inventory"));
+      const inventory = await api<InventoryData>("/grocy/inventory");
+      if (seq !== refreshSequence.current) return;
+      setData(inventory);
       const ops = await api<StockOperation[]>("/grocy/operations");
-      setOperations(Array.isArray(ops) ? ops : []);
+      if (seq === refreshSequence.current)
+        setOperations(Array.isArray(ops) ? ops : []);
     } catch (e) {
-      setError(reasonOf(e));
+      if (seq === refreshSequence.current) setError(reasonOf(e));
     } finally {
-      setBusy(false);
+      if (seq === refreshSequence.current) setBusy(false);
     }
   }
   useEffect(() => {
@@ -515,9 +523,7 @@ export default function Inventory({
                   )}
                   onChanged={async (operation) => {
                     setOperations((previous) =>
-                      previous.map((o) =>
-                        o.id === operation.id ? operation : o,
-                      ),
+                      updateStockOperation(previous, operation),
                     );
                     await refresh();
                     if (selected) await pick(selected);
