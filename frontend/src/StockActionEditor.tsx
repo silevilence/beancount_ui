@@ -1,7 +1,7 @@
-import { useRef, useState } from "react";
+import { useRef, useState, useEffect, useLayoutEffect } from "react";
 import type { InventoryData, Product, StockEntry } from "./Inventory";
 import { nameOf } from "./Inventory";
-import { post } from "./api";
+import { ApiError, post } from "./api";
 import { requestId } from "./requestId";
 import { reasonOf } from "./api";
 import { shanghaiToday } from "./format";
@@ -27,11 +27,21 @@ export default function StockActionEditor({
   data,
   entries,
   onChanged,
+  onLockChange,
+  history,
+  batchAction,
+  initialStockId,
+  initialLocationId,
 }: {
+  batchAction?: { action: string; stockId: string; locationId: number };
+  initialStockId?: string;
+  initialLocationId?: number;
   product: Product;
   data: InventoryData;
   entries: StockEntry[];
+  history?: StockOperation[];
   onChanged: () => Promise<void>;
+  onLockChange?: (locked: boolean) => void;
 }) {
   const key = `beancount-ui.stock.pending.${data.instance_id}.${product.id}`;
   const [pending, setPending] = useState<{
@@ -45,11 +55,21 @@ export default function StockActionEditor({
       return null;
     }
   });
-  const [action, setAction] = useState("consume");
-  const [amount, setAmount] = useState(() => defaultAmount(product, "consume"));
-  const [stockId, setStockId] = useState("");
+  const [action, setAction] = useState(() =>
+    initialStockId || initialLocationId || entries.some((e) => Number(e.amount) > 0)
+      ? "consume"
+      : "add",
+  );
+  const [amount, setAmount] = useState(() => defaultAmount(product, action));
+  const [stockId, setStockId] = useState(initialStockId ?? "");
   // Empty means automatic; only an explicit user choice pins the source location.
-  const [location, setLocation] = useState("");
+  const [location, setLocation] = useState(
+    String(
+      initialLocationId ??
+        entries.find((e) => e.stock_id === initialStockId)?.location_id ??
+        "",
+    ),
+  );
   const [target, setTarget] = useState("");
   const [price, setPrice] = useState("");
   const [date, setDate] = useState(shanghaiToday);
@@ -60,8 +80,22 @@ export default function StockActionEditor({
   const [independent, setIndependent] = useState(false);
   const [busy, setBusy] = useState(false);
   const running = useRef(false);
+  const locked = busy || Boolean(pending);
+  useLayoutEffect(() => {
+    onLockChange?.(locked);
+    return () => onLockChange?.(false);
+  }, [locked, onLockChange]);
   const [error, setError] = useState("");
   const [result, setResult] = useState<StockOperation>();
+  useEffect(() => {
+    if (!batchAction || pending || running.current) return;
+    setAction(batchAction.action);
+    setStockId(batchAction.stockId);
+    setLocation(String(batchAction.locationId));
+    setTarget("");
+    setAmount(defaultAmount(product, batchAction.action));
+    setError("");
+  }, [batchAction]);
   const availableEntries = entries.filter(
     (entry) =>
       Number(entry.amount) > 0 && (action !== "open" || !Number(entry.open)),
@@ -92,15 +126,38 @@ export default function StockActionEditor({
   );
   const selectedStockId = batches.some((e) => e.stock_id === stockId)
     ? stockId
-    : "";
+    : action === "open" && batches.length === 1
+      ? batches[0].stock_id
+      : "";
   // Grocy returns entries in next-use order. Pin the resolved batch when filling
   // its full quantity so a later preview cannot spread that amount across batches.
   const quantityBatch = selectedStockId
     ? batches.find((entry) => entry.stock_id === selectedStockId)
     : batches[0];
+  const missingRequestedBatch =
+    action !== "add" &&
+    Boolean(stockId) &&
+    !batches.some((entry) => entry.stock_id === stockId);
   const canPreview =
+    !missingRequestedBatch &&
     Boolean(selectedLocation) &&
     (action !== "open" || Boolean(selectedStockId));
+  const available = selectedStockId
+    ? Number(quantityBatch?.amount ?? 0)
+    : batches.reduce((sum, e) => sum + Number(e.amount), 0);
+  const validAmount =
+    Number.isFinite(Number(amount)) &&
+    Number(amount) > 0 &&
+    (action === "add" || Number(amount) <= available);
+  const validTarget =
+    action !== "transfer" ||
+    data.locations.some(
+      (l) => String(l.id) === target && target !== selectedLocation,
+    );
+  const validPrice =
+    price.trim() !== "" && Number.isFinite(Number(price)) && Number(price) >= 0;
+  const validAdd =
+    action !== "add" || Boolean(date && expiry && validPrice && independent);
   function persist(p: typeof pending) {
     if (p) localStorage.setItem(key, JSON.stringify(p));
     else localStorage.removeItem(key);
@@ -137,29 +194,52 @@ export default function StockActionEditor({
         currency: data.currency,
         independent_purchase: independent,
       };
-      persist({ body });
-      const p = await post<StockOperation>("/grocy/manual/preview", body);
-      persist({ body, preview: p, uncertain: pending?.uncertain });
+      let previewResult: StockOperation;
+      try {
+        previewResult = await post<StockOperation>(
+          "/grocy/manual/preview",
+          body,
+        );
+      } catch (e) {
+        if (
+          !pending?.uncertain &&
+          e instanceof ApiError &&
+          [409, 422].includes(e.status)
+        )
+          persist(null);
+        else persist(pending ?? { body });
+        throw e;
+      }
+      if (previewResult.status === "cancelled") {
+        persist(null);
+        setError("此预览已取消，请重新填写");
+        return;
+      }
+      persist({ body, preview: previewResult, uncertain: pending?.uncertain });
     });
   }
   return (
     <section className="inventory-row">
       <h3>日常库存操作</h3>
       <p className="muted small">
-        使用库存单位；不会生成 Beancount
-        账务。订单采购请在订单页确认收货。皮重产品暂不支持。
+        使用库存单位；不会生成 Beancount 账务。订单采购请在订单页确认收货。
       </p>
       {error && <Notice tone="error">{error}</Notice>}
-      {result && (
-        <OperationStatus
-          operations={[result]}
-          onChanged={async (operation) => {
-            setResult((current) =>
-              current?.id === operation.id ? operation : current,
-            );
-            await onChanged();
-          }}
-        />
+      {result && history?.some((op) => op.id === result.id) ? (
+        <a href={"#stock-op-" + result.id}>查看本次库存操作</a>
+      ) : (
+        result && (
+          <OperationStatus
+            inventory={data}
+            operations={[result]}
+            onChanged={async (operation) => {
+              setResult((current) =>
+                current?.id === operation.id ? operation : current,
+              );
+              await onChanged();
+            }}
+          />
+        )
       )}
       {!pending && (
         <fieldset className="grocy-form" disabled={busy}>
@@ -191,6 +271,16 @@ export default function StockActionEditor({
                 onChange={(e) => setAmount(e.target.value)}
               />
             </label>
+            {!validAmount && (
+              <small role="status">
+                {Number(amount) > available && action !== "add"
+                  ? "此位置或批次可用 " +
+                    available +
+                    " " +
+                    nameOf(data.units, product.qu_id_stock)
+                  : "请填写大于零的数量"}
+              </small>
+            )}
             {(action === "consume" || action === "open") && (
               <button
                 type="button"
@@ -204,7 +294,13 @@ export default function StockActionEditor({
                   setLocation(selectedLocation);
                 }}
               >
-                {action === "consume" ? "全部消耗" : "全部开封"}
+                {action === "consume" ? "用完这批" : "开封这批"}
+                {quantityBatch
+                  ? " " +
+                    quantityBatch.amount +
+                    " " +
+                    nameOf(data.units, product.qu_id_stock)
+                  : ""}
               </button>
             )}
           </div>
@@ -237,11 +333,13 @@ export default function StockActionEditor({
                   }}
                 >
                   <option value="">
-                    {action === "open"
-                      ? "请选择未开封批次"
-                      : action === "consume"
-                        ? "自动选择（已开封优先）"
-                        : "由 Grocy 按顺序选择"}
+                    {missingRequestedBatch
+                      ? "原批次已不可用，请重新选择"
+                      : action === "open"
+                        ? "请选择未开封批次"
+                        : action === "consume"
+                          ? "自动选择（已开封优先）"
+                          : "由 Grocy 按顺序选择"}
                   </option>
                   {batches.map((e) => (
                     <option key={e.id} value={e.stock_id}>
@@ -258,7 +356,16 @@ export default function StockActionEditor({
               {action === "open" && (
                 <p className="muted small">
                   若产品已启用开封后自动转移，Grocy
-                  会将本次开封的数量移至配置的默认消耗位置。
+                  会将本次开封的数量移至默认消耗位置
+                  {product.default_consume_location_id
+                    ? "「" +
+                      nameOf(
+                        data.locations,
+                        Number(product.default_consume_location_id),
+                      ) +
+                      "」"
+                    : ""}
+                  。
                 </p>
               )}
             </>
@@ -267,16 +374,27 @@ export default function StockActionEditor({
             <label>
               目标位置
               <select
+                aria-label="目标位置"
+                aria-describedby={
+                  !validTarget ? "transfer-target-help" : undefined
+                }
                 value={target}
                 onChange={(e) => setTarget(e.target.value)}
               >
                 <option value="">请选择</option>
-                {data.locations.map((l) => (
-                  <option key={l.id} value={l.id}>
-                    {l.name}
-                  </option>
-                ))}
+                {data.locations
+                  .filter((l) => String(l.id) !== selectedLocation)
+                  .map((l) => (
+                    <option key={l.id} value={l.id}>
+                      {l.name}
+                    </option>
+                  ))}
               </select>
+              {!validTarget && (
+                <small id="transfer-target-help">
+                  请选择与来源不同的目标位置
+                </small>
+              )}
             </label>
           )}
           {action === "add" && (
@@ -304,6 +422,18 @@ export default function StockActionEditor({
                   onChange={(e) => setPrice(e.target.value)}
                 />
               </label>
+              {!validPrice && <small>请填写单位价格，可填 0</small>}
+              {!expiry && <small>请选择到期日或勾选不过期</small>}
+              <label>
+                <input
+                  type="checkbox"
+                  checked={expiry === "2999-12-31"}
+                  onChange={(e) =>
+                    setManualExpiry(e.target.checked ? "2999-12-31" : "")
+                  }
+                />
+                不过期
+              </label>
               <label>
                 <input
                   type="checkbox"
@@ -314,14 +444,17 @@ export default function StockActionEditor({
               </label>
             </>
           )}
-          <button disabled={!canPreview} onClick={() => void preview()}>
+          <button
+            disabled={!canPreview || !validAmount || !validTarget || !validAdd}
+            onClick={() => void preview()}
+          >
             预览库存动作
           </button>
         </fieldset>
       )}
       {pending && (
         <>
-          <h4>本次操作预览</h4>
+          <h4>{pending.preview ? "本次操作预览" : "等待读取原预览"}</h4>
           <p>
             {product.name} ·{" "}
             {
@@ -364,8 +497,11 @@ export default function StockActionEditor({
           {pending.body.action === "add" && (
             <p>
               购买日期：{String(pending.body.purchased_date)}；保质期：
-              {String(pending.body.best_before_date)}；每库存单位{" "}
-              {String(pending.body.price)} {String(pending.body.currency)}
+              {pending.body.best_before_date === "2999-12-31"
+                ? "不过期"
+                : String(pending.body.best_before_date ?? "待填写")}
+              ；每库存单位 {String(pending.body.price ?? "待填写")}{" "}
+              {String(pending.body.currency)}
             </p>
           )}
           <p>确认后只执行一次。结果未知时先核对，不自动重发。</p>
@@ -396,11 +532,19 @@ export default function StockActionEditor({
                 确认库存操作
               </button>
             )}
-            {!pending.uncertain && (
+            {pending.preview && !pending.uncertain && (
               <button
                 className="ghost"
                 disabled={busy}
-                onClick={() => persist(null)}
+                onClick={() =>
+                  void run(async () => {
+                    await post("/grocy/manual/cancel", {
+                      request_id:
+                        pending.preview?.id ?? pending.body.request_id,
+                    });
+                    persist(null);
+                  })
+                }
               >
                 取消库存预览
               </button>

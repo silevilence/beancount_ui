@@ -23,7 +23,12 @@ interface Configuration {
 }
 interface Preview {
   token: string;
-  routes: { business: string; target: string; chain: string[] }[];
+  routes: {
+    business: string;
+    target: string;
+    chain: string[];
+    example?: { kind: "balance" | "transaction"; lines: string[] };
+  }[];
   diffs: Record<string, string>;
   files?: string[];
   write_day?: string;
@@ -59,9 +64,13 @@ export default function LayoutDialog({
   const [addError, setAddError] = useState("");
   const [files, setFiles] = useState<string[]>();
   const [previewedAt, setPreviewedAt] = useState("");
+  const [loadAttempt, setLoadAttempt] = useState(0);
   useEffect(() => {
     dialog.current?.showModal();
+  }, []);
+  useEffect(() => {
     let active = true;
+    setError("");
     void api<Configuration>("/layout")
       .then((value) => {
         if (!active) return;
@@ -80,7 +89,7 @@ export default function LayoutDialog({
     return () => {
       active = false;
     };
-  }, []);
+  }, [loadAttempt]);
   const original = config?.layout;
   const writeDay = config?.write_day || shanghaiToday();
   const dirty =
@@ -251,7 +260,20 @@ export default function LayoutDialog({
           </button>
         </div>
       </header>
-      {error && <Notice tone="error">{error}</Notice>}
+      {error && (
+        <Notice
+          tone="error"
+          action={
+            !layout && (
+              <button onClick={() => setLoadAttempt((n) => n + 1)}>
+                重新读取布局
+              </button>
+            )
+          }
+        >
+          {error}
+        </Notice>
+      )}
       {notice && <Notice>{notice}</Notice>}
       {confirm === "close" && (
         <Notice
@@ -587,6 +609,37 @@ export default function LayoutDialog({
                   </button>
                 ))}
               </div>
+              {preview.routes.some((route) => route.example) && (
+                <section aria-label="模板示例的账户变化">
+                  <h4>模板示例的账户变化</h4>
+                  <p className="muted small">
+                    按模板默认值或示例值试填一笔。以下为各分录的数量变化，启用布局不会写入这些记录。
+                  </p>
+                  {preview.routes.map(
+                    ({ business, example }) =>
+                      example && (
+                        <div key={business}>
+                          <strong>
+                            {routeLabel(
+                              business,
+                              layout.routes[business]?.label,
+                            )}
+                          </strong>
+                          {example.kind === "balance" && (
+                            <span> · 仅核对余额，不生成分录</span>
+                          )}
+                          <ul>
+                            {example.lines.map((line, i) => (
+                              <li key={i}>
+                                <code>{line}</code>
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      ),
+                  )}
+                </section>
+              )}
               <details>
                 <summary>
                   查看 include 示例差异（{Object.keys(preview.diffs).length}{" "}

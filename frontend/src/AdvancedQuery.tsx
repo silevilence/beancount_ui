@@ -13,8 +13,18 @@ interface QueryResult extends ReportStatus {
   truncated: boolean;
   limit: number;
 }
-export default function AdvancedQuery({ revision }: { revision: string }) {
-  const [query, setQuery] = useState(examples[0].query);
+export default function AdvancedQuery({
+  revision,
+  crossDay,
+}: {
+  revision: string;
+  crossDay?: boolean;
+}) {
+  const [query, setQuery] = useState(
+    crossDay
+      ? "SELECT date, payee, narration, account, number, currency ORDER BY date DESC"
+      : examples[0].query,
+  );
   const [result, setResult] = useState<{ data: QueryResult; query: string }>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -148,7 +158,14 @@ export default function AdvancedQuery({ revision }: { revision: string }) {
                 <thead>
                   <tr>
                     {result.data.columns.map((column, i) => (
-                      <th key={i}>{column}</th>
+                      <th key={i}>
+                        {result.query.trim().toUpperCase() === "BALANCES" &&
+                        ["account", "sum((position))"].includes(
+                          column.toLowerCase(),
+                        )
+                          ? `${column.toLowerCase() === "account" ? "账户" : "余额"}（${column}）`
+                          : column}
+                      </th>
                     ))}
                   </tr>
                 </thead>

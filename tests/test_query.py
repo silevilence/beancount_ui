@@ -69,7 +69,11 @@ def test_daily_repayment_with_income_posting(ledger):
 
 def test_daily_aggregation_and_filters(ledger):
     view = daily_view(ledger, date(2026, 9, 30))
-    assert len(view["transactions"]) == 4
+    assert len(view["transactions"]) == view["day_count"] == 4
+    none = daily_view(ledger, date(2026, 9, 30), payee="不存在的商户")
+    assert none["transactions"] == []
+    assert none["day_count"] == 4
+    assert none["expenses"] == view["expenses"]
     assert view["expenses"] == {"CNY": "25.50"}
     assert view["income"] == {"CNY": "100.12"}
     assert len(daily_view(ledger, date(2026, 9, 30), payee="食堂")["transactions"]) == 1

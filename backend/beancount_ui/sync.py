@@ -30,6 +30,12 @@ from .writer import Writer, atomic_write
 
 logger = logging.getLogger(__name__)
 
+NON_GIT_LEDGER = (
+    "账本目录已有文件但缺少 .git。请先备份原目录，"
+    "另备完整仓库副本，核对并迁入本地账本后再接入。"
+)
+EMPTY_LEDGER_NO_REMOTE = "账本目录为空。请先在部署配置填写 BEANCOUNT_GIT_REMOTE，再克隆到此目录。"
+
 
 class ConnectInput(BaseModel):
     revision: str
@@ -515,12 +521,26 @@ class Sync:
         return self.status()
 
     def repository(self):
+        if not (self.root / ".git").exists():
+            if self.root.exists() and any(self.root.iterdir()):
+                raise GitFailure(NON_GIT_LEDGER)
+            if self.settings.remote:
+                raise GitFailure("账本目录为空，请选择「克隆到空目录」。")
+            raise GitFailure(EMPTY_LEDGER_NO_REMOTE)
         top = self.git("rev-parse", "--show-toplevel")
         if Path(top).resolve() != self.root.resolve():
             raise GitFailure("账本必须使用独立 Git 仓库根目录")
         if self.git("branch", "--show-current") != self.settings.branch:
             raise GitFailure(f"分支错误：请人工切换到 {self.settings.branch} 后重试")
-        remote = safe_remote(self.git("remote", "get-url", "origin"))
+        try:
+            remote_url = self.git("remote", "get-url", "origin")
+        except GitFailure:
+            if "origin" not in self.git("remote").splitlines():
+                raise GitFailure(
+                    "本地仓库缺少 origin 远端，请设置账本仓库的 origin 后重新预览。"
+                ) from None
+            raise
+        remote = safe_remote(remote_url)
         if self.settings.remote and remote != safe_remote(self.settings.remote):
             raise GitFailure("origin 与服务端配置不一致，请核对后重试")
         return remote
@@ -629,15 +649,23 @@ class Sync:
             except GitFailure:
                 configured_remote = ""
             if not (self.root / ".git").exists():
+                empty = not self.root.exists() or not any(self.root.iterdir())
                 return state | {
                     "repository": False,
+                    "directory_empty": empty,
                     "connected": False,
                     "enabled": False,
                     "remote": configured_remote,
                     "branch": self.settings.branch,
                     "changes": [],
                     "sync": "尚未接入 Git 仓库",
-                    "error": "账本目录尚未建立 Git 仓库；空目录请先克隆，已有文件请接入完整仓库",
+                    "error": (
+                        "账本目录为空。请选择「克隆到空目录」。"
+                        if empty and configured_remote
+                        else EMPTY_LEDGER_NO_REMOTE
+                        if empty
+                        else NON_GIT_LEDGER
+                    ),
                 }
             try:
                 remote = self.repository()

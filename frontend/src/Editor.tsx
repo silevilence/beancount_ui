@@ -3,6 +3,9 @@ import { normalizeAmount } from "./amounts";
 import RecordFields from "./RecordFields";
 import TextComplete from "./TextComplete";
 import RawEditor from "./RawEditor";
+import Finance, { type FinanceForm } from "./Finance";
+import type { InventoryData } from "./Inventory";
+import { PurchaseSummary } from "./PurchaseItems";
 import PurchaseItems, { type PurchaseItem } from "./PurchaseItems";
 import type { DraftItem } from "./BatchEditor";
 import QuickFill from "./QuickFill";
@@ -141,7 +144,7 @@ export function readPending(): Pending | undefined {
 }
 
 const BUSINESSES = [
-  { value: "ordinary", label: "日常消费 / 转账" },
+  { value: "ordinary", label: "日常消费" },
   { value: "phone", label: "话费" },
   { value: "salary", label: "工资 / 奖金" },
   { value: "yuebao", label: "余额宝收益" },
@@ -154,7 +157,9 @@ export default function Editor({
   operation,
   onClose,
   onSaved,
+  onIncomeDays,
   initialPurchase,
+  initialInventory,
   copyFrom,
 }: {
   journal: Journal;
@@ -162,7 +167,9 @@ export default function Editor({
   operation: "create" | "edit" | "delete";
   onClose: () => void;
   onSaved: () => Promise<void>;
+  onIncomeDays?: () => void;
   initialPurchase?: PurchaseItem;
+  initialInventory?: InventoryData;
   copyFrom?: Transaction;
 }) {
   const pending = useRef(readPending());
@@ -230,6 +237,8 @@ export default function Editor({
   const [business, setBusiness] = useState(
     pending.current?.request.business || "ordinary",
   );
+  const [transfer, setTransfer] = useState(false);
+  const [financeForm, setFinanceForm] = useState<FinanceForm>();
   const [preview, setPreview] = useState(pending.current?.preview);
   const [uncertain, setUncertain] = useState(!!pending.current?.uncertain);
   const { confirm, actionDialog } = useActionDialog();
@@ -259,13 +268,23 @@ export default function Editor({
     op === "create",
   );
   const recordTemplate =
-    op === "create" ? businessConfig?.layout.routes[business]?.template : null;
+    op === "create" && !transfer
+      ? businessConfig?.layout.routes[business]?.template
+      : null;
   const copyBlockedByTemplate =
     !!copied && log.length === 0 && !!recordTemplate;
   const entryMode = defaultEntryMode(
     businessKind(business, businessConfig?.layout.routes[business]),
   );
-  const rawOnly = entryMode === "raw";
+  const financeKind =
+    op === "create" && (transfer || (!recordTemplate && business === "balance"))
+      ? transfer
+        ? "transfer"
+        : "balance"
+      : undefined;
+  const guidedFinance = !!financeKind && !advanced;
+  const FormContainer = guidedFinance ? "div" : "form";
+  const rawOnly = entryMode === "raw" && !financeKind;
   const income = entryMode === "income";
   const [values, setValues] = useState<Record<string, string>>(
     pending.current?.request.values || {},
@@ -353,7 +372,7 @@ export default function Editor({
       },
     });
   }
-  async function makePreview() {
+  async function makePreview(composed?: DraftItem) {
     if (busyRef.current || copyBlockedByTemplate) return;
     setHistoryFill(undefined);
     busyRef.current = true;
@@ -366,40 +385,42 @@ export default function Editor({
         revision: baseRevision.current,
         operation,
         transaction_id: row?.id,
-        business,
-        ...(operation === "delete"
-          ? {}
-          : recordTemplate
-            ? {
-                values: inputValues(recordTemplate, values, fields.date),
-                layout_version: businessConfig!.version,
-              }
-            : advanced || rawOnly
-              ? { raw }
-              : multi
-                ? {
-                    posting_entry: {
-                      date: fields.date,
-                      payee: fields.payee,
-                      narration: fields.narration,
-                      note: fields.note,
-                      postings,
-                    },
-                  }
-                : (orderMode || purchaseItems.length > 0) &&
-                    op === "create" &&
-                    business === "ordinary"
+        business: composed?.business ?? business,
+        ...(composed
+          ? { raw: composed.raw }
+          : operation === "delete"
+            ? {}
+            : recordTemplate
+              ? {
+                  values: inputValues(recordTemplate, values, fields.date),
+                  layout_version: businessConfig!.version,
+                }
+              : advanced || rawOnly
+                ? { raw }
+                : multi
                   ? {
-                      order: {
-                        kind: orderMode || "paid",
-                        purchase: fields,
+                      posting_entry: {
                         date: fields.date,
-                        amount: fields.amount,
-                        account: fields.payment,
-                        items: purchaseItems,
+                        payee: fields.payee,
+                        narration: fields.narration,
+                        note: fields.note,
+                        postings,
                       },
                     }
-                  : { entry: fields }),
+                  : (orderMode || purchaseItems.length > 0) &&
+                      op === "create" &&
+                      business === "ordinary"
+                    ? {
+                        order: {
+                          kind: orderMode || "paid",
+                          purchase: fields,
+                          date: fields.date,
+                          amount: fields.amount,
+                          account: fields.payment,
+                          items: purchaseItems,
+                        },
+                      }
+                    : { entry: fields }),
       };
       persist({ request });
       const result = await api<Preview>("/preview", {
@@ -440,24 +461,32 @@ export default function Editor({
       pending.current = undefined;
       setPreview(undefined);
       setUncertain(false);
+      setFinanceForm(undefined);
       restored.current = false;
       await onSaved();
       if (op === "create" && keepOpen) {
         setLog([
           ...log,
           {
-            label: recordTemplate
-              ? businessConfig?.layout.routes[business]?.label ||
-                businessNames[business] ||
-                business
-              : fields.payee || fields.narration || "一笔记录",
-            amount: recordTemplate
-              ? "已按模板保存"
-              : multi && !advanced && !rawOnly
-                ? `已保存 ${postings.length} 行分录`
-                : advanced || rawOnly
-                  ? "已按原文保存"
-                  : money(fields.amount, fields.currency),
+            label: guidedFinance
+              ? financeKind === "balance"
+                ? "余额核对"
+                : "转账"
+              : recordTemplate
+                ? businessConfig?.layout.routes[business]?.label ||
+                  businessNames[business] ||
+                  business
+                : fields.payee || fields.narration || "一笔记录",
+            amount:
+              guidedFinance && financeForm
+                ? money(financeForm.amount, financeForm.currency)
+                : recordTemplate
+                  ? "已按模板保存"
+                  : multi && !advanced && !rawOnly
+                    ? `已保存 ${postings.length} 行分录`
+                    : advanced || rawOnly
+                      ? "已按原文保存"
+                      : money(fields.amount, fields.currency),
           },
         ]);
         setFields({
@@ -535,13 +564,39 @@ export default function Editor({
       )}
     </label>
   );
+  const snapshot = JSON.stringify([
+    fields,
+    values,
+    raw,
+    multi,
+    postings,
+    purchaseItems,
+    orderMode,
+    financeForm,
+  ]);
+  const initialForm = useRef({ snapshot, savedCount: log.length });
+  if (initialForm.current.savedCount !== log.length)
+    initialForm.current = { snapshot, savedCount: log.length };
+  async function leave(next = onClose) {
+    if (
+      !pending.current &&
+      snapshot !== initialForm.current.snapshot &&
+      !(await confirm(
+        "本次填写尚未加入账本。取消可继续填写。",
+        "放弃本次填写？",
+        "放弃填写",
+      ))
+    )
+      return;
+    next();
+  }
   const step = preview ? (uncertain || busy ? 3 : 2) : 1;
   return (
     <dialog
       ref={dialog}
       onCancel={(e) => {
         e.preventDefault();
-        if (!busy) onClose();
+        if (!busy) void leave();
       }}
       className="editor-dialog"
       aria-labelledby="editor-title"
@@ -572,7 +627,7 @@ export default function Editor({
           </ol>
           <button
             className="ghost small"
-            onClick={onClose}
+            onClick={() => void leave()}
             disabled={busy}
             aria-label="关闭编辑"
           >
@@ -614,8 +669,9 @@ export default function Editor({
           </pre>
         </>
       ) : (
-        <form
+        <FormContainer
           onSubmit={(e) => {
+            if (guidedFinance) return;
             e.preventDefault();
             void makePreview();
           }}
@@ -626,8 +682,10 @@ export default function Editor({
                 <span>业务类型</span>
                 <select
                   aria-label="业务类型"
-                  value={business}
+                  value={transfer ? "__transfer" : business}
                   onChange={(e) => {
+                    setFinanceForm(undefined);
+                    setTransfer(e.target.value === "__transfer");
                     invalidate();
                     const nextMode = defaultEntryMode(
                       businessKind(
@@ -638,128 +696,26 @@ export default function Editor({
                     if (nextMode !== entryMode) {
                       setFields({ ...fields, category: "", payment: "" });
                     }
-                    setBusiness(e.target.value);
+                    setBusiness(
+                      e.target.value === "__transfer"
+                        ? "ordinary"
+                        : e.target.value,
+                    );
+                    if (
+                      financeKind ||
+                      ["__transfer", "balance"].includes(e.target.value)
+                    )
+                      setAdvanced(false);
                     setValues({});
                   }}
                 >
+                  <option value="__transfer">转账</option>
                   {choices.map((item) => (
                     <option value={item.value} key={item.value}>
                       {item.label}
                     </option>
                   ))}
                 </select>
-              </label>
-            )}
-            {op === "create" &&
-              businessConfig &&
-              !recordTemplate &&
-              !rawOnly && (
-                <HistoryFill key={business} onApply={fillFromHistory} />
-              )}
-            {op === "create" &&
-              businessConfig &&
-              !copyBlockedByTemplate &&
-              (!rawOnly || recordTemplate) && (
-                <QuickFill
-                  key={`${journal.identity}.${business}.${JSON.stringify(recordTemplate)}`}
-                  identity={journal.identity}
-                  business={business}
-                  schema={
-                    recordTemplate
-                      ? JSON.stringify(recordTemplate)
-                      : `form:${entryMode}`
-                  }
-                  capture={(amounts) =>
-                    !recordTemplate && advanced
-                      ? undefined
-                      : captureFill(
-                          fields,
-                          multi ? postings : undefined,
-                          recordTemplate,
-                          values,
-                          amounts,
-                        )
-                  }
-                  onApply={(data) => {
-                    invalidate();
-                    if (data.mode === "record" && recordTemplate) {
-                      const allowed = Object.fromEntries(
-                        Object.entries(data.values).filter(
-                          ([key]) =>
-                            recordTemplate.fields[key]?.mode === "input" &&
-                            recordTemplate.fields[key]?.type !== "date",
-                        ),
-                      );
-                      setValues({ ...values, ...allowed });
-                    } else if (data.mode !== "record" && !recordTemplate) {
-                      setAdvanced(false);
-                      setMulti(data.mode === "postings");
-                      setFields({ ...fields, ...data.fields });
-                      if (data.mode === "postings") setPostings(data.postings);
-                    }
-                  }}
-                />
-              )}
-            {!recordTemplate && (
-              <label className="check">
-                <input
-                  type="checkbox"
-                  checked={advanced || rawOnly}
-                  disabled={rawRequired || rawOnly}
-                  onChange={(e) => {
-                    invalidate();
-                    setAdvanced(e.target.checked);
-                  }}
-                />
-                原文高级编辑
-                {rawRequired ? "（此记录包含表单未支持的语法）" : ""}
-              </label>
-            )}
-            {!recordTemplate && !rawOnly && !advanced && !rawRequired && (
-              <label className="check">
-                <input
-                  type="checkbox"
-                  checked={multi}
-                  disabled={!!row && !row.simple}
-                  onChange={(e) => {
-                    invalidate();
-                    if (e.target.checked && !postings.length) {
-                      const details: PostingLine[] = fields.splits?.length
-                        ? fields.splits.map((s) => ({
-                            account: s.category,
-                            amount: s.amount,
-                            currency: fields.currency,
-                            note: s.note,
-                          }))
-                        : [
-                            {
-                              account: fields.category,
-                              amount:
-                                income && fields.amount
-                                  ? `-${fields.amount}`
-                                  : fields.amount,
-                              currency: fields.currency,
-                              note: "",
-                            },
-                          ];
-                      setPostings([
-                        ...details,
-                        {
-                          account: fields.payment,
-                          amount: fields.amount
-                            ? income
-                              ? fields.amount
-                              : `-${fields.amount}`
-                            : "",
-                          currency: fields.currency,
-                          note: "",
-                        },
-                      ]);
-                    }
-                    setMulti(e.target.checked);
-                  }}
-                />
-                多行分录表单（含预算权益）
               </label>
             )}
             {historyFill && (
@@ -777,7 +733,23 @@ export default function Editor({
                 已填入「{historyFill.label}」，本次日期为 {fields.date}。
               </Notice>
             )}
-            {copyBlockedByTemplate ? (
+            {guidedFinance && financeKind ? (
+              <Finance
+                key={`${financeKind}.${log.length}`}
+                date={fields.date}
+                accounts={accounts}
+                fixedKind={financeKind}
+                savedForm={financeForm}
+                onFormChange={(form) => {
+                  invalidate();
+                  setFinanceForm(form);
+                }}
+                onDateChange={(date) => change("date", date)}
+                onAdd={(item) => {
+                  void makePreview(item);
+                }}
+              />
+            ) : copyBlockedByTemplate ? (
               <Notice>
                 此业务使用固定模板。请选择使用内置表单的业务类型，继续编辑复制的内容。
               </Notice>
@@ -837,37 +809,8 @@ export default function Editor({
               </>
             ) : (
               <>
-                {op === "create" && business === "ordinary" && (
-                  <label className="field">
-                    购物付款方式
-                    <select
-                      value={orderMode}
-                      onChange={(e) => {
-                        invalidate();
-                        setOrderMode(e.target.value);
-                      }}
-                    >
-                      <option value="">普通消费</option>
-                      <option value="paid">直接付款购买</option>
-                      <option value="deferred">先用后付购买</option>
-                    </select>
-                  </label>
-                )}
                 <div className="form-grid">
-                  {field("date", "交易日期", "date")}
                   {field("amount", income ? "到账金额" : "金额")}
-                  {field("payee", "商户")}
-                  {field("narration", "摘要")}
-                  <label className="field">
-                    <span>币种</span>
-                    <TextComplete
-                      label="币种"
-                      options={currencies}
-                      required
-                      value={fields.currency}
-                      onChange={(value) => change("currency", value)}
-                    />
-                  </label>
                   <label className="field">
                     <span>{income ? "收入账户" : "支出分类"}</span>
                     <AccountSelect
@@ -910,8 +853,37 @@ export default function Editor({
                       }
                     />
                   </label>
+                  {field("date", "交易日期", "date")}
+                  {field("payee", "商户")}
+                  {field("narration", "摘要")}
+                  <label className="field">
+                    <span>币种</span>
+                    <TextComplete
+                      label="币种"
+                      options={currencies}
+                      required
+                      value={fields.currency}
+                      onChange={(value) => change("currency", value)}
+                    />
+                  </label>
                   {field("note", "备注")}
                 </div>
+                {op === "create" && business === "ordinary" && (
+                  <label className="field">
+                    购物付款方式
+                    <select
+                      value={orderMode}
+                      onChange={(e) => {
+                        invalidate();
+                        setOrderMode(e.target.value);
+                      }}
+                    >
+                      <option value="">普通消费</option>
+                      <option value="paid">直接付款购买</option>
+                      <option value="deferred">先用后付购买</option>
+                    </select>
+                  </label>
+                )}
                 {!income && op === "create" && (
                   <SplitFields
                     fields={fields}
@@ -924,6 +896,7 @@ export default function Editor({
                 )}
                 {op === "create" && business === "ordinary" && (
                   <PurchaseItems
+                    initialInventory={initialInventory}
                     items={purchaseItems}
                     autoCalculate={!pending.current}
                     onChange={(items) => {
@@ -936,11 +909,152 @@ export default function Editor({
                 )}
               </>
             )}
+            {business === "yuebao" && onIncomeDays && op === "create" && (
+              <button
+                type="button"
+                className="ghost small"
+                disabled={!!pending.current}
+                onClick={() => void leave(onIncomeDays)}
+              >
+                按多天补录
+              </button>
+            )}
+            {op === "create" && !financeKind && (
+              <details className="entry-tools">
+                <summary>复用历史与个人模板</summary>
+                {op === "create" &&
+                  businessConfig &&
+                  !recordTemplate &&
+                  !rawOnly &&
+                  !financeKind && (
+                    <HistoryFill key={business} onApply={fillFromHistory} />
+                  )}
+                {op === "create" &&
+                  businessConfig &&
+                  !copyBlockedByTemplate &&
+                  !financeKind &&
+                  (!rawOnly || recordTemplate) && (
+                    <QuickFill
+                      key={`${journal.identity}.${business}.${JSON.stringify(recordTemplate)}`}
+                      identity={journal.identity}
+                      business={business}
+                      schema={
+                        recordTemplate
+                          ? JSON.stringify(recordTemplate)
+                          : `form:${entryMode}`
+                      }
+                      capture={(amounts) =>
+                        !recordTemplate && advanced
+                          ? undefined
+                          : captureFill(
+                              fields,
+                              multi ? postings : undefined,
+                              recordTemplate,
+                              values,
+                              amounts,
+                            )
+                      }
+                      onApply={(data) => {
+                        invalidate();
+                        if (data.mode === "record" && recordTemplate) {
+                          const allowed = Object.fromEntries(
+                            Object.entries(data.values).filter(
+                              ([key]) =>
+                                recordTemplate.fields[key]?.mode === "input" &&
+                                recordTemplate.fields[key]?.type !== "date",
+                            ),
+                          );
+                          setValues({ ...values, ...allowed });
+                        } else if (data.mode !== "record" && !recordTemplate) {
+                          setAdvanced(false);
+                          setMulti(data.mode === "postings");
+                          setFields({ ...fields, ...data.fields });
+                          if (data.mode === "postings")
+                            setPostings(data.postings);
+                        }
+                      }}
+                    />
+                  )}
+              </details>
+            )}
+            <details
+              className="entry-tools"
+              open={advanced || multi || rawRequired || undefined}
+            >
+              <summary>高级录入方式</summary>
+              {!recordTemplate && (
+                <label className="check">
+                  <input
+                    type="checkbox"
+                    checked={advanced || rawOnly}
+                    disabled={rawRequired || rawOnly}
+                    onChange={(e) => {
+                      invalidate();
+                      setAdvanced(e.target.checked);
+                    }}
+                  />
+                  原文高级编辑
+                  {rawRequired ? "（此记录包含表单未支持的语法）" : ""}
+                </label>
+              )}
+              {!recordTemplate &&
+                !financeKind &&
+                !rawOnly &&
+                !advanced &&
+                !rawRequired && (
+                  <label className="check">
+                    <input
+                      type="checkbox"
+                      checked={multi}
+                      title="用多个账户分摊一笔"
+                      disabled={!!row && !row.simple}
+                      onChange={(e) => {
+                        invalidate();
+                        if (e.target.checked && !postings.length) {
+                          const details: PostingLine[] = fields.splits?.length
+                            ? fields.splits.map((s) => ({
+                                account: s.category,
+                                amount: s.amount,
+                                currency: fields.currency,
+                                note: s.note,
+                              }))
+                            : [
+                                {
+                                  account: fields.category,
+                                  amount:
+                                    income && fields.amount
+                                      ? `-${fields.amount}`
+                                      : fields.amount,
+                                  currency: fields.currency,
+                                  note: "",
+                                },
+                              ];
+                          setPostings([
+                            ...details,
+                            {
+                              account: fields.payment,
+                              amount: fields.amount
+                                ? income
+                                  ? fields.amount
+                                  : `-${fields.amount}`
+                                : "",
+                              currency: fields.currency,
+                              note: "",
+                            },
+                          ]);
+                        }
+                        setMulti(e.target.checked);
+                      }}
+                    />
+                    多行分录表单（含预算权益）
+                  </label>
+                )}
+            </details>
           </fieldset>
           {accountError && (
             <Notice tone="error">账户加载失败：{accountError}</Notice>
           )}
-          {!uncertain && (
+          {!uncertain && !guidedFinance && (
             <button
               type="submit"
               disabled={busy || !!accountError || copyBlockedByTemplate}
@@ -948,7 +1062,7 @@ export default function Editor({
               {busy ? "正在校验…" : "预览并校验"}
             </button>
           )}
-        </form>
+        </FormContainer>
       )}
       {op === "delete" && !uncertain && (
         <div className="editor-actions">
@@ -963,10 +1077,45 @@ export default function Editor({
             <Notice key={w}>{w}</Notice>
           ))}
           <div className="preview-head">
-            <h3>保存预览</h3>
+            <h3>{op === "delete" ? "删除预览" : "保存预览"}</h3>
             <span className="target">{preview.target}</span>
           </div>
+          {op !== "delete" &&
+            (pending.current?.request.entry ||
+              pending.current?.request.order?.purchase) && (
+              <p>
+                {[
+                  fields.date,
+                  fields.payee,
+                  fields.narration,
+                  fields.payment,
+                  `${income ? "到账" : "支付"} ${money(fields.amount, fields.currency)}`,
+                ]
+                  .filter(Boolean)
+                  .join(" · ")}
+              </p>
+            )}
+          {guidedFinance && financeForm && (
+            <p>
+              {[
+                fields.date,
+                financeForm.account,
+                financeForm.target,
+                money(financeForm.amount, financeForm.currency),
+              ]
+                .filter(Boolean)
+                .join(" · ")}
+            </p>
+          )}
+          {!guidedFinance &&
+            op !== "delete" &&
+            pending.current?.request.raw && (
+              <p>{pending.current.request.raw.split("\n")[0]}</p>
+            )}
           <p className="muted">完整候选账本已通过校验。确认后写入本地文件。</p>
+          <PurchaseSummary
+            items={pending.current?.request.order?.items ?? []}
+          />
           {Object.entries(preview.diffs).map(([file, diff]) => (
             <div className="file-card" key={file}>
               <h4>{file}</h4>

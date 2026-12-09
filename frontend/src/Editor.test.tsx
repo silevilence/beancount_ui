@@ -103,13 +103,27 @@ it("普通记一笔添加商品后自动保存为可收货订单", async () => {
 function setup(
   mode: "success" | "timeout" | "invalid" | "empty" | "offline" = "success",
   op: "create" | "edit" | "delete" = "create",
+  testJournal = journal,
 ) {
   let failures = mode === "timeout" ? 1 : 0;
   const requests: { path: string; body: Record<string, unknown> }[] = [];
   const fetcher = vi.fn(async (path: string, options?: RequestInit) => {
-    if (path.includes("/journal")) return ok(journal);
+    if (path.includes("/journal")) return ok(testJournal);
     const body = JSON.parse(String(options?.body));
     requests.push({ path, body });
+    if (path.endsWith("/finance/compose"))
+      return body.kind === "balance"
+        ? ok({
+            business: "balance",
+            raw: `${body.date} balance Assets:Cash 0 CNY\n`,
+            expected: "0",
+            actual: "0",
+            difference: "0",
+          })
+        : ok({
+            business: "ordinary",
+            raw: `${body.date} * "转账"\n  Assets:Bank 25 CNY\n  Assets:Cash -25 CNY\n`,
+          });
     if (path.endsWith("/preview")) {
       if (mode === "invalid") return fail("候选账本校验失败", 422);
       if (mode === "offline") throw new Error("网络不可用");
@@ -146,7 +160,7 @@ function setup(
   const onClose = vi.fn();
   render(
     <Editor
-      journal={journal}
+      journal={testJournal}
       row={op === "create" ? undefined : complexRow}
       operation={op}
       onClose={onClose}
@@ -282,7 +296,9 @@ it("收入业务可手动进入原文模式，取消预览后关闭不入账", a
   fireEvent.click(screen.getByText("取消预览，继续修改"));
   expect(localStorage.getItem(PENDING_KEY)).toBeNull();
   fireEvent.click(screen.getByLabelText("关闭编辑"));
-  expect(onClose).toHaveBeenCalledOnce();
+  expect(onClose).not.toHaveBeenCalled();
+  fireEvent.click(await screen.findByRole("button", { name: "放弃填写" }));
+  await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
   expect(onSaved).not.toHaveBeenCalled();
 });
 
@@ -504,7 +520,12 @@ it("币种可自定义，取消对话框时按忙碌状态决定是否关闭", a
     screen.getByRole("dialog"),
     new Event("cancel", { cancelable: true }),
   );
-  expect(onClose).toHaveBeenCalledOnce();
+  expect(onClose).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "取消" }));
+  expect(screen.getByLabelText("币种")).toHaveValue("USD");
+  fireEvent.click(screen.getByLabelText("关闭编辑"));
+  fireEvent.click(screen.getByRole("button", { name: "放弃填写" }));
+  await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
 });
 
 it("本地存储不可用时保留错误提示并允许继续编辑", async () => {
@@ -551,4 +572,68 @@ it("非字符串的错误详情也会显示", async () => {
   expect(await screen.findByRole("alert")).toHaveTextContent(
     '{"message":"字段错误"}',
   );
+});
+
+it.each([
+  ["__transfer", "转入金额", "25", "生成分录", "ordinary"],
+  ["balance", "预期余额", "0", "核对差额", "balance"],
+])(
+  "单笔业务 %s 使用账户表单生成原文并预览",
+  async (kind, field, amount, compose, business) => {
+    const { requests } = setup("success", "create", {
+      ...journal,
+      accounts: [
+        ...journal.accounts,
+        { name: "Assets:Bank", currencies: ["CNY"] },
+      ],
+    });
+    fireEvent.change(screen.getByLabelText("业务类型"), {
+      target: { value: kind },
+    });
+    fireEvent.change(screen.getByLabelText(field), {
+      target: { value: amount },
+    });
+    fireEvent.change(
+      screen.getByLabelText(kind === "balance" ? "核对账户" : "转出账户"),
+      { target: { value: "Assets:Cash" } },
+    );
+    if (kind === "__transfer")
+      fireEvent.change(screen.getByLabelText("转入 / 还款账户"), {
+        target: { value: "Assets:Bank" },
+      });
+    fireEvent.click(screen.getByRole("button", { name: compose }));
+    fireEvent.click(await screen.findByRole("button", { name: "预览并校验" }));
+    await screen.findByRole("heading", { name: "保存预览" });
+    const preview = requests.find((item) => item.path.endsWith("/preview"))!;
+    expect(preview.body.business).toBe(business);
+    expect(preview.body.raw).toContain(
+      kind === "balance" ? "balance Assets:Cash 0 CNY" : "Assets:Cash -25 CNY",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "确认保存" }));
+    if (screen.queryByRole("button", { name: "按这些日期入账" }))
+      fireEvent.click(screen.getByRole("button", { name: "按这些日期入账" }));
+    await screen.findByText("本次已录入");
+    expect(document.querySelector(".saved-log")).toHaveTextContent(
+      kind === "balance" ? "余额核对" : "转账",
+    );
+    expect(document.querySelector(".saved-log")).toHaveTextContent(
+      kind === "balance" ? "0.00 CNY" : "25.00 CNY",
+    );
+  },
+);
+
+it("收入切到多行分录时按到账方向生成两行金额", async () => {
+  setup();
+  fireEvent.change(screen.getByLabelText("业务类型"), {
+    target: { value: "salary" },
+  });
+  fireEvent.change(screen.getByLabelText("到账金额"), {
+    target: { value: "100" },
+  });
+  fireEvent.click(screen.getByLabelText("多行分录表单（含预算权益）"));
+  expect(screen.getByLabelText("分录金额 1")).toHaveValue("-100");
+  expect(screen.getByLabelText("分录金额 2")).toHaveValue("100");
+  fireEvent.click(screen.getByLabelText("多行分录表单（含预算权益）"));
+  fireEvent.click(screen.getByLabelText("多行分录表单（含预算权益）"));
+  expect(screen.getAllByLabelText(/^分录金额 /)).toHaveLength(2);
 });

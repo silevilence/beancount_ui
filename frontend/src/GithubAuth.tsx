@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { api } from "./api";
 import type { SyncStatus } from "./syncStatus";
 import { Chip, Toolbar } from "./ui";
+import { useActionDialog } from "./useActionDialog";
 
 export default function GithubAuth({
   auth,
@@ -17,6 +18,8 @@ export default function GithubAuth({
   const [username, setUsername] = useState("");
   const [token, setToken] = useState("");
   const edited = useRef(false);
+  const { confirm, actionDialog } = useActionDialog();
+  const authChanged = !!token || username.trim() !== (auth?.username ?? "");
   useEffect(() => {
     if (!edited.current) setUsername(auth?.username ?? "");
   }, [auth]);
@@ -41,6 +44,7 @@ export default function GithubAuth({
 
   return (
     <section className="work-area" aria-label="GitHub 认证">
+      {actionDialog}
       <div className="work-head">
         <h3>GitHub 认证</h3>
         <p>
@@ -104,7 +108,7 @@ export default function GithubAuth({
         </button>
         <button
           className="ghost"
-          disabled={busy || !!token}
+          disabled={busy || authChanged}
           onClick={() =>
             void run("check-connection", async () => {
               const result = await api<{ message: string }>(
@@ -115,14 +119,22 @@ export default function GithubAuth({
             })
           }
         >
-          检查 GitHub 连接
+          测试已保存的 GitHub 连接
         </button>
         {auth?.configured && (
           <button
             className="ghost"
             disabled={busy}
-            onClick={() =>
-              void run("github-auth-remove", async () => {
+            onClick={async () => {
+              if (
+                !(await confirm(
+                  `移除 ${auth.username} 对仓库 ${auth.repository} 的已保存认证？依赖此认证的备份将需要重新授权。`,
+                  "移除 GitHub 认证",
+                  "确认移除认证",
+                ))
+              )
+                return;
+              await run("github-auth-remove", async () => {
                 await api("/sync/github-auth", { method: "DELETE" });
                 setToken("");
                 setUsername("");
@@ -130,13 +142,18 @@ export default function GithubAuth({
                 onDone(
                   "页面保存的 GitHub 认证已移除，账本文件保留；服务端已有的其他认证配置仍可使用。",
                 );
-              })
-            }
+              });
+            }}
           >
             移除 GitHub 认证
           </button>
         )}
       </Toolbar>
+      {authChanged && (
+        <p className="muted small">
+          先保存用户名和 Token，再测试已保存的连接。
+        </p>
+      )}
     </section>
   );
 }

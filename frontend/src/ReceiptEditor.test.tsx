@@ -133,16 +133,15 @@ it("已付款商品收货先预览，取消不写入，确认不调用账务提�
       onChanged={async () => {}}
     />,
   );
-  fireEvent.click(screen.getByText("预览收货与入库"));
+  fireEvent.click(screen.getByText("预览本次收货"));
   expect(
     await screen.findByText("本次不新增 Beancount 账务记录。"),
   ).toBeInTheDocument();
+  expect(screen.queryByText("恢复收货预览")).not.toBeInTheDocument();
   fireEvent.click(screen.getByText("取消收货预览"));
   expect(calls.some((p) => p.endsWith("commit"))).toBe(false);
-  fireEvent.click(screen.getByText("预览收货与入库"));
-  fireEvent.click(
-    await screen.findByRole("button", { name: "确认收货并入库" }),
-  );
+  fireEvent.click(screen.getByText("预览本次收货"));
+  fireEvent.click(await screen.findByRole("button", { name: "确认本次收货" }));
   expect(await screen.findByText(/实物收货已保存/)).toBeInTheDocument();
   expect(calls.filter((p) => p.endsWith("commit"))).toEqual([
     "/api/fulfillment/receipt/commit",
@@ -184,6 +183,12 @@ it("分批收货过滤未到货商品，结算失败保留原请求，恢复不�
     received_date: "2026-10-19",
     receipt_saved: false,
     settlement_status: "pending",
+    settlement_summary: {
+      amount: "60",
+      currency: "CNY",
+      account: "Assets:Cash",
+      unpaid_after: "60",
+    },
     actions: [
       {
         name: "水",
@@ -191,6 +196,8 @@ it("分批收货过滤未到货商品，结算失败保留原请求，恢复不�
         unit: "箱",
         product_id: 1,
         stock_amount: "12",
+        stock_unit: "瓶",
+        remaining_after: "1",
         unit_price: "5",
         currency: "CNY",
         location_id: 2,
@@ -269,8 +276,14 @@ it("分批收货过滤未到货商品，结算失败保留原请求，恢复不�
   fireEvent.change(screen.getByLabelText("账单账户"), {
     target: { value: "Assets:Cash" },
   });
-  fireEvent.click(screen.getByText("预览收货与入库"));
-  fireEvent.click(await screen.findByText("确认收货：记账并入库"));
+  fireEvent.click(screen.getByText("预览本次收货"));
+  expect(
+    await screen.findByText(
+      /本次结算 60 CNY · 付款账户 Assets:Cash · 本次结算后待付 60 CNY/,
+    ),
+  ).toBeInTheDocument();
+  expect(screen.getByText(/入库 12 瓶/)).toHaveTextContent("收货后待收 1 箱");
+  fireEvent.click(await screen.findByText("确认本次收货、记账并入库"));
   if (screen.queryByRole("button", { name: "按这些日期入账" }))
     fireEvent.click(screen.getByRole("button", { name: "按这些日期入账" }));
   await screen.findByText(/账单未保存，已暂停入库：账本发生变化/);
@@ -295,6 +308,66 @@ it("分批收货过滤未到货商品，结算失败保留原请求，恢复不�
       .map((c) => JSON.parse(String(c[1]?.body))),
   ).toEqual([{ request_id: "original" }, { request_id: "original" }]);
 });
+it("混合订单在库存离线时可暂存未关联实物，超收指出商品及上限", async () => {
+  const onStage = vi.fn();
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => ({
+      ok: false,
+      status: 503,
+      json: async () => ({ detail: "库存离线" }),
+    })),
+  );
+  render(
+    <ReceiptEditor
+      order={
+        {
+          id: "mixed-offline",
+          source: { mode: "paid", unpaid: "0" },
+          items: [
+            {
+              id: "linked",
+              name: "洗衣液",
+              product_id: 1,
+              remaining: "1",
+              unit: "瓶",
+            },
+            {
+              id: "paper",
+              name: "纸巾",
+              product_id: null,
+              remaining: "4",
+              unit: "包",
+            },
+          ],
+        } as unknown as ManagedOrder
+      }
+      journal={{ identity: "offline", accounts: [] } as unknown as Journal}
+      onStage={onStage}
+      onChanged={async () => {}}
+    />,
+  );
+  await screen.findByText("库存离线");
+  expect(screen.getByText("加入批量收货")).toBeDisabled();
+  fireEvent.change(screen.getByLabelText("洗衣液 · 本次实收（瓶）"), {
+    target: { value: "0.0" },
+  });
+  fireEvent.change(screen.getByLabelText("纸巾 · 本次实收（包）"), {
+    target: { value: "5" },
+  });
+  fireEvent.click(screen.getByText("加入批量收货"));
+  await screen.findByText(/纸巾：本次实收「5」/);
+  expect(onStage).not.toHaveBeenCalled();
+  fireEvent.change(screen.getByLabelText("纸巾 · 本次实收（包）"), {
+    target: { value: "1" },
+  });
+  fireEvent.click(screen.getByText("加入批量收货"));
+  await waitFor(() => expect(onStage).toHaveBeenCalledOnce());
+  expect(onStage.mock.calls[0][0].body.lines).toEqual([
+    expect.objectContaining({ item_id: "paper", quantity: "1" }),
+  ]);
+});
+
 it("预览超时可恢复或取消，损坏的浏览器缓存不阻止重新录入", async () => {
   localStorage.setItem("beancount-ui.receipt.test.invalid", "{");
   vi.stubGlobal(
@@ -318,12 +391,12 @@ it("预览超时可恢复或取消，损坏的浏览器缓存不阻止重新录�
       onChanged={async () => {}}
     />,
   );
-  fireEvent.click(screen.getByText("预览收货与入库"));
+  fireEvent.click(screen.getByText("预览本次收货"));
   await screen.findByText("预览暂不可用");
   fireEvent.click(screen.getByText("恢复收货预览"));
   await screen.findByText("预览暂不可用");
   fireEvent.click(screen.getByText("取消收货预览"));
-  expect(screen.getByText("预览收货与入库")).toBeInTheDocument();
+  expect(screen.getByText("预览本次收货")).toBeInTheDocument();
 });
 
 it("保留实收并结束旧结算后恢复剩余收货表单", async () => {
@@ -370,5 +443,77 @@ it("保留实收并结束旧结算后恢复剩余收货表单", async () => {
   fireEvent.click(screen.getByRole("button", { name: "确认继续" }));
   expect(await screen.findByText(/原账单请求已结束/)).toBeInTheDocument();
   expect(localStorage.getItem(key)).toBeNull();
-  expect(screen.getByText("预览收货与入库")).toBeInTheDocument();
+  expect(screen.getByText("预览本次收货")).toBeInTheDocument();
+});
+
+it("部分实收逐步校验数量、日期、实际扣款及账户，预览被拒后在原表单纠正", async () => {
+  const fetch = vi.fn(async (_path: string, _init?: RequestInit) => ({
+    ok: false,
+    status: 422,
+    json: async () => ({ detail: "账户已停用，请重新选择" }),
+  }));
+  vi.stubGlobal("fetch", fetch);
+  render(
+    <ReceiptEditor
+      order={
+        {
+          id: "partial-amount",
+          source: {
+            date: "2026-11-01",
+            mode: "deferred",
+            unpaid: "100",
+            currency: "CNY",
+          },
+          items: [{ id: "paper", name: "纸巾", remaining: "4", unit: "件" }],
+        } as unknown as ManagedOrder
+      }
+      journal={
+        {
+          identity: "checks",
+          accounts: [{ name: "Assets:Cash" }],
+        } as unknown as Journal
+      }
+      onChanged={async () => {}}
+    />,
+  );
+  const field = (name: string, value: string) =>
+    fireEvent.change(screen.getByLabelText(name), { target: { value } });
+  const preview = () => fireEvent.click(screen.getByText("预览本次收货"));
+  field("纸巾 · 本次实收（件）", "");
+  preview();
+  await screen.findByText(/本次实收「空」/);
+  field("纸巾 · 本次实收（件）", "0");
+  preview();
+  await screen.findByText("请填写本次收货数量");
+  field("纸巾 · 本次实收（件）", "1");
+  field("实际到货日期", "2026-10-31");
+  preview();
+  await screen.findByText(/到货日期应为购买日期/);
+  field("实际到货日期", "2026-11-02");
+  preview();
+  await screen.findByText(/实际扣款应大于 0/);
+  field("账单账户", "Assets:Cash");
+  for (const amount of ["0", "101", "欠款"]) {
+    field("账单金额", amount);
+    preview();
+    await screen.findByText(/不超过 100 CNY/);
+  }
+  field("账单金额", "25");
+  field("账单日期", "");
+  preview();
+  await screen.findByText(/请填写账单金额与账户/);
+  expect(fetch).not.toHaveBeenCalled();
+  field("账单日期", "2026-11-02");
+  preview();
+  await screen.findByText("账户已停用，请重新选择");
+  expect(screen.getByLabelText("账单金额")).toHaveValue("25");
+  expect(screen.getByText("预览本次收货")).toBeEnabled();
+  expect(screen.queryByText("恢复收货预览")).toBeNull();
+  expect(
+    localStorage.getItem("beancount-ui.receipt.checks.partial-amount"),
+  ).toBeNull();
+  expect(JSON.parse(String(fetch.mock.calls[0][1]?.body))).toMatchObject({
+    lines: [{ item_id: "paper", quantity: "1" }],
+    settlement: { account: "Assets:Cash", amount: "25" },
+  });
 });

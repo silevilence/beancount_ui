@@ -2,6 +2,7 @@ import subprocess
 from dataclasses import replace
 
 import pytest
+from beancount_ui.config import Settings
 from beancount_ui.ledger import Ledger, LedgerError, read_files
 from beancount_ui.sync import ConnectInput, Sync
 from beancount_ui.writer import Writer
@@ -39,7 +40,8 @@ def test_clone_empty_and_refuse_overwrite(sync, tmp_path):
         remote=git(sync.root, "remote", "get-url", "origin"),
     )
     other = Sync(Writer(Ledger(settings)))
-    assert other.status()["repository"] is False
+    status = other.status()
+    assert status["repository"] is False and status["directory_empty"] is True
     assert other.clone()["errors"] == []
     cloned = other.status()
     assert cloned["repository"] is True
@@ -48,6 +50,17 @@ def test_clone_empty_and_refuse_overwrite(sync, tmp_path):
     with pytest.raises(LedgerError, match="空目录"):
         other.clone()
     assert connect(other)["connected"]
+
+
+def test_nonempty_ledger_without_git_explains_how_to_keep_files(tmp_path):
+    settings = Settings(tmp_path / "plain", tmp_path / "state")
+    settings.ledger_dir.mkdir()
+    (settings.ledger_dir / "main.beancount").write_text("; local bookkeeping", encoding="utf-8")
+    other = Sync(Writer(Ledger(settings)))
+    status = other.status()
+    assert status["directory_empty"] is False and "缺少 .git" in status["error"]
+    with pytest.raises(LedgerError, match="先备份原目录"):
+        other.preview()
 
 
 def test_onboarding_branch_remote_errors_and_stale_preview(sync):

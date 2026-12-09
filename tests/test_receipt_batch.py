@@ -2,7 +2,9 @@ from uuid import uuid4
 
 import pytest
 from beancount_ui.fulfillment import Fulfillment
-from beancount_ui.fulfillment_models import ReceiptBatchInput
+from beancount_ui.fulfillment_models import ReceiptBatchInput, ReceiptInput
+from beancount_ui.grocy import Grocy
+from beancount_ui.models import OrderInput
 from beancount_ui.receipt_batch import ReceiptBatch
 from beancount_ui.writer import Writer
 from test_fulfillment import receipt
@@ -23,6 +25,48 @@ def batch(writer):
             }
         requests.append(body)
     return ReceiptBatchInput(request_id=uuid4(), receipts=requests)
+
+
+@pytest.mark.parametrize("as_batch", [False, True])
+def test_unlinked_delivery_from_mixed_order_works_offline(
+    ledger, linked_purchase, monkeypatch, as_batch
+):
+    purchase_request, _ = linked_purchase
+    order_input = purchase_request.order.model_dump(mode="json")
+    item_id = uuid4()
+    order_input["items"][0]["allocated_amount"] = "100"
+    order_input["items"].append(
+        {
+            "id": str(item_id),
+            "name": "纸巾",
+            "quantity": "2",
+            "allocated_amount": "20",
+            "currency": "CNY",
+        }
+    )
+    purchase_request.order = OrderInput.model_validate(order_input)
+    writer = Writer(ledger)
+    writer.commit(writer.preview(purchase_request)["request_id"])
+    row = Fulfillment(writer).list()[0]
+    monkeypatch.setattr(
+        Grocy, "receipt_options", lambda self: pytest.fail("离线商品不应读取库存资料")
+    )
+    request = ReceiptInput(
+        request_id=uuid4(),
+        order_id=row["id"],
+        received_date="2026-09-30",
+        lines=[{"item_id": item_id, "quantity": "1"}],
+    )
+    service = ReceiptBatch(writer)
+    revision = ledger.refresh().revision
+    if as_batch:
+        preview = service.preview(ReceiptBatchInput(request_id=uuid4(), receipts=[request]))
+        saved = service.commit(preview["request_id"])["receipts"][0]
+    else:
+        saved = service.flow.commit(service.flow.preview(request)["request_id"])
+    assert saved["receipt_saved"] and not saved["operations"]
+    assert ledger.refresh().revision == revision
+    assert Fulfillment(writer).list()[0]["items"][1]["remaining"] == "1"
 
 
 def test_mixed_batch_has_one_bill_write_and_idempotent_receipts(ledger, monkeypatch):

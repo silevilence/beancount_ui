@@ -2,6 +2,13 @@ import "@testing-library/jest-dom/vitest";
 import { cleanup } from "@testing-library/react";
 import { afterEach, beforeEach, vi } from "vitest";
 import { resetSync } from "./syncStatus";
+// jsdom has no layout. CodeMirror reads range geometry when its view becomes visible.
+if (!Range.prototype.getClientRects)
+  Range.prototype.getClientRects = () =>
+    document.documentElement.getClientRects();
+if (!Range.prototype.getBoundingClientRect)
+  Range.prototype.getBoundingClientRect = () =>
+    document.documentElement.getBoundingClientRect();
 HTMLDialogElement.prototype.showModal = function () {
   this.setAttribute("open", "");
 };

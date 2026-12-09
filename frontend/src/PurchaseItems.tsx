@@ -95,20 +95,46 @@ export function shortagePurchase(
   return item;
 }
 
+export function PurchaseSummary({ items }: { items: PurchaseItem[] }) {
+  if (!items.length) return null;
+  return (
+    <section>
+      <h4>本次购买商品</h4>
+      <ul>
+        {items.map((item) => (
+          <li key={item.id}>
+            {item.name} × {item.quantity} {item.unit} ·{" "}
+            {item.allocated_amount != null
+              ? `分配 ${item.allocated_amount} ${item.currency} · `
+              : ""}
+            {item.product_id
+              ? `关联 Grocy #${item.product_id}（${item.stock_unit}）`
+              : "仅跟踪收货"}
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
 export default function PurchaseItems({
   items,
   onChange,
   amount,
   currency,
   autoCalculate = true,
+  singleItem = false,
+  initialInventory,
 }: {
   items: PurchaseItem[];
   onChange: (v: PurchaseItem[]) => void;
   amount: string;
   currency: string;
   autoCalculate?: boolean;
+  singleItem?: boolean;
+  initialInventory?: InventoryData;
 }) {
-  const [data, setData] = useState<InventoryData>();
+  const [data, setData] = useState<InventoryData | undefined>(initialInventory);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   function priced(rows: PurchaseItem[]) {
@@ -167,7 +193,7 @@ export default function PurchaseItems({
   return (
     <section className="purchase-items">
       <div className="panel-head">
-        <h3>购买商品 · 可选库存关联</h3>
+        <h3>购买商品与后续收货</h3>
         <button
           type="button"
           className="ghost small"
@@ -190,7 +216,9 @@ export default function PurchaseItems({
       {error && <Notice tone="warn">{error}。可继续记录未关联商品。</Notice>}
       <p className="muted small">
         单商品自动使用整单金额；多商品只需分配金额（含优惠和运费），单价按数量和单位换算自动计算。金额使用账本币种。
-        点「读取 Grocy 产品」后才能选择关联，未加载也可直接记录。
+        {data
+          ? "已载入库存产品，可选择关联或继续只跟踪收货。"
+          : "点「读取 Grocy 产品」后可选择关联，也可只跟踪收货。"}
       </p>
       {items.map((item, index) => (
         <fieldset className="grocy-form inventory-row" key={item.id}>
@@ -311,13 +339,15 @@ export default function PurchaseItems({
               </label>
             </>
           )}
-          <button
-            type="button"
-            className="ghost small"
-            onClick={() => change(items.filter((_, i) => i !== index))}
-          >
-            移除此商品
-          </button>
+          {!singleItem && (
+            <button
+              type="button"
+              className="ghost small"
+              onClick={() => change(items.filter((_, i) => i !== index))}
+            >
+              移除此商品
+            </button>
+          )}
         </fieldset>
       ))}
       {items.length > 1 && amount !== "" && (
@@ -326,13 +356,15 @@ export default function PurchaseItems({
           {(Number(normalizeAmount(amount)) - allocated).toFixed(2)}
         </p>
       )}
-      <button
-        type="button"
-        className="ghost"
-        onClick={() => change([...items, blankItem()])}
-      >
-        添加商品明细
-      </button>
+      {!singleItem && (
+        <button
+          type="button"
+          className="ghost"
+          onClick={() => change([...items, blankItem()])}
+        >
+          添加商品明细
+        </button>
+      )}
     </section>
   );
 }

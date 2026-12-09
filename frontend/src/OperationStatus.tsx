@@ -1,3 +1,4 @@
+import type { InventoryData } from "./Inventory";
 import { useActionDialog } from "./useActionDialog";
 import { Chip } from "./ui";
 import { useState } from "react";
@@ -12,6 +13,11 @@ export interface StockOperation {
   evidence?: Record<string, unknown>;
   product_id?: number;
   action?: string;
+  item?: { id?: string; name?: string; stock_unit?: string };
+  stock_unit_id?: number;
+  source_location_id?: number;
+  receipt_id?: string;
+  received_date?: string;
   payload?: Record<string, unknown>;
   open_target_location_id?: number | null;
 }
@@ -59,10 +65,14 @@ export default function OperationStatus({
   operations,
   onChanged,
   title = "库存同步",
+  anchor = false,
+  inventory,
 }: {
   operations: StockOperation[];
   onChanged?: (operation: StockOperation) => Promise<void>;
   title?: string;
+  anchor?: boolean;
+  inventory?: InventoryData;
 }) {
   const { confirm, prompt, actionDialog } = useActionDialog();
   const [busy, setBusy] = useState(false);
@@ -129,75 +139,143 @@ export default function OperationStatus({
       setBusy(false);
     }
   }
+  function description(o: StockOperation) {
+    const p = inventory?.products?.find(
+      (p) => String(p.id) === String(o.product_id),
+    );
+    const product =
+      p?.name || o.item?.name || (o.product_id ? "产品 #" + o.product_id : "");
+    const payload = o.payload ?? {};
+    const place = (id: unknown) =>
+      id == null
+        ? ""
+        : (inventory?.locations?.find((l) => String(l.id) === String(id))
+            ?.name ?? "位置 #" + id);
+    const source = place(
+      payload.location_id_from ?? payload.location_id ?? o.source_location_id,
+    );
+    const target = place(payload.location_id_to ?? o.open_target_location_id);
+    const action =
+      (
+        {
+          add: "入库",
+          open: "开封",
+          transfer: "转移",
+          consume: "消耗",
+        } as Record<string, string>
+      )[o.action ?? ""] ?? "";
+    const unit =
+      inventory?.units?.find(
+        (u) => String(u.id) === String(p?.qu_id_stock ?? o.stock_unit_id),
+      )?.name ??
+      o.item?.stock_unit ??
+      "";
+    return [
+      product,
+      action +
+        (payload.amount != null ? " " + payload.amount + " " + unit : ""),
+      source + (target ? " → " + target : ""),
+      payload.stock_entry_id ? "批次 " + payload.stock_entry_id : "",
+      o.received_date ?? payload.purchased_date,
+    ]
+      .filter(Boolean)
+      .join(" · ");
+  }
   return (
     <section>
       {actionDialog}
       <h3>{title}</h3>
       {error && <Notice tone="error">{error}</Notice>}
       {!operations.length && <p className="muted">暂无库存操作。</p>}
-      {operations.map((o) => (
-        <article className="inventory-row" key={o.id}>
-          <Chip
-            tone={
-              o.status === "success"
-                ? "ok"
-                : o.status === "conflict"
-                  ? "danger"
-                  : "warn"
-            }
+      {operations.map((o) => {
+        const summary = description(o);
+        return (
+          <article
+            className="inventory-row"
+            id={anchor ? "stock-op-" + o.id : undefined}
+            key={o.id}
           >
-            {syncLabels[o.status] ?? o.status}
-          </Chip>
-          <small>操作编号 {o.id}</small>
-          {o.error && <p>{o.error}</p>}
-          {onChanged && (
-            <div className="toolbar">
-              {["unknown", "conflict", "undoing"].includes(o.status) && (
-                <>
-                  <button
-                    disabled={busy}
-                    className="ghost small"
-                    onClick={() => void resolve(o.id, true)}
-                  >
-                    记录人工核实成功
-                  </button>
-                  <button
-                    disabled={busy}
-                    className="ghost small"
-                    onClick={() => void resolve(o.id, false)}
-                  >
-                    人工核对后停止
-                  </button>
-                </>
-              )}
-              <button
-                disabled={busy}
-                className="ghost small"
-                onClick={() => void action(o.id)}
-              >
-                核对最新日志与库存
-              </button>
-              {["unknown", "failed", "conflict", "sending"].includes(
-                o.status,
-              ) && (
+            {summary && <strong>{summary}</strong>}
+            <Chip
+              tone={
+                o.status === "success"
+                  ? "ok"
+                  : o.status === "conflict"
+                    ? "danger"
+                    : "warn"
+              }
+            >
+              {syncLabels[o.status] ?? o.status}
+            </Chip>
+            <small>操作编号 {o.id}</small>
+            {o.error && <p>{o.error}</p>}
+            {onChanged && o.status !== "draft" && (
+              <div className="toolbar">
+                {["unknown", "conflict", "undoing"].includes(o.status) && (
+                  <>
+                    <button
+                      disabled={busy}
+                      className="ghost small"
+                      onClick={() => void resolve(o.id, true)}
+                    >
+                      记录人工核实成功
+                    </button>
+                    <button
+                      disabled={busy}
+                      className="ghost small"
+                      onClick={() => void resolve(o.id, false)}
+                    >
+                      人工核对后停止
+                    </button>
+                  </>
+                )}
                 <button
                   disabled={busy}
                   className="ghost small"
-                  onClick={() => void action(o.id, true)}
+                  onClick={() => void action(o.id)}
                 >
-                  人工核实后重发
+                  核对最新日志与库存
                 </button>
-              )}
-            </div>
-          )}
-          <details>
-            <summary>核对证据</summary>
-            <pre className="changes">
-              {JSON.stringify(o.evidence ?? {}, null, 2)}
-            </pre>
-          </details>
-        </article>
-      ))}
+                {["unknown", "failed", "conflict", "sending"].includes(
+                  o.status,
+                ) && (
+                  <button
+                    disabled={busy}
+                    className="ghost small"
+                    onClick={() => void action(o.id, true)}
+                  >
+                    人工核实后重发
+                  </button>
+                )}
+              </div>
+            )}
+            {o.evidence?.checked_at &&
+            typeof o.evidence.checked_at === "number" ? (
+              <small>
+                最近核对：
+                {new Date(o.evidence.checked_at * 1000).toLocaleString("zh-CN")}
+              </small>
+            ) : null}
+            {Array.isArray(o.evidence?.transaction) && (
+              <small>
+                核对到 {o.evidence.transaction.length} 条远端流水 ·{" "}
+                {o.evidence.transaction
+                  .map(
+                    (r: { id?: number; stock_id?: string }) =>
+                      "#" + r.id + (r.stock_id ? " 批次 " + r.stock_id : ""),
+                  )
+                  .join("、")}
+              </small>
+            )}
+            <details>
+              <summary>核对证据</summary>
+              <pre className="changes">
+                {JSON.stringify(o.evidence ?? {}, null, 2)}
+              </pre>
+            </details>
+          </article>
+        );
+      })}
     </section>
   );
 }

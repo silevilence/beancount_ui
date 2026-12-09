@@ -1,10 +1,10 @@
-import { useState, type RefObject } from "react";
+import { useEffect, useRef, useState, type RefObject } from "react";
 import type { Journal as JournalView, Transaction } from "./api";
 import { copyRestriction } from "./HistoryFill";
 import {
   kindMark,
   kindTone,
-  transactionTotals,
+  transactionSummary,
   money,
   type AmountLine,
 } from "./format";
@@ -24,13 +24,6 @@ const FILTER_FIELDS: {
   { key: "narration", label: "摘要", placeholder: "搜索摘要" },
   { key: "account", label: "账户", placeholder: "搜索账户" },
 ];
-
-const AMOUNT_LABEL: Record<string, string> = {
-  消费: "支出",
-  收入: "收入",
-  还款: "还款",
-  "转账 / 还款": "转出",
-};
 
 function Amounts({ lines, tone }: { lines: AmountLine[]; tone?: string }) {
   if (lines.length === 0) return <strong className="amount empty">0.00</strong>;
@@ -60,15 +53,31 @@ function EntryRow({
   onEdit: () => void;
   onDelete: () => void;
 }) {
-  const [copied, setCopied] = useState(false);
+  const [copyState, setCopyState] = useState<"idle" | "copied" | "failed">(
+    "idle",
+  );
+  const rawText = useRef<HTMLPreElement>(null);
+  useEffect(() => {
+    setCopyState("idle");
+  }, [row.raw]);
+  function selectRaw() {
+    if (!rawText.current) return;
+    const range = document.createRange();
+    range.selectNodeContents(rawText.current);
+    const selection = window.getSelection();
+    selection?.removeAllRanges();
+    selection?.addRange(range);
+  }
   const tone = kindTone(row.kind);
+  const summary = transactionSummary(row.kind, row.postings);
   const restriction = copyRestriction(row);
   async function copyRaw() {
+    setCopyState("idle");
     try {
       await navigator.clipboard.writeText(row.raw);
-      setCopied(true);
+      setCopyState("copied");
     } catch {
-      setCopied(false);
+      setCopyState("failed");
     }
   }
   return (
@@ -127,7 +136,7 @@ function EntryRow({
           <span className="src">
             {row.file}:{row.line}
           </span>
-          <span>{sync}</span>
+
           {row.readonly && <span className="readonly">历史导入只读</span>}
           {!row.readonly && !row.simple && (
             <span>{row.posting_form ? "多行分录" : "复杂分录"}</span>
@@ -138,10 +147,19 @@ function EntryRow({
           <div className="raw-head">
             <span>Beancount 原文</span>
             <button className="ghost small" onClick={() => void copyRaw()}>
-              {copied ? "已复制" : "复制原文"}
+              {copyState === "copied" ? "已复制" : "复制原文"}
             </button>
           </div>
-          <pre>{row.raw}</pre>
+          {copyState === "failed" && (
+            <div role="alert">
+              复制失败，可以选中下方原文复制。{" "}
+              <button className="ghost small" onClick={selectRaw}>
+                选中原文
+              </button>
+            </div>
+          )}
+          <pre ref={rawText}>{row.raw}</pre>
+          <small>{sync}</small>
         </details>
         <div className="row-actions">
           <button
@@ -173,11 +191,8 @@ function EntryRow({
         {restriction && <small className="muted">{restriction}</small>}
       </div>
       <div className="entry-figure">
-        <span className="figure-label">{AMOUNT_LABEL[row.kind] ?? "金额"}</span>
-        <Amounts
-          lines={transactionTotals(row.kind, row.postings)}
-          tone={tone}
-        />
+        <span className="figure-label">{summary.label}</span>
+        <Amounts lines={summary.lines} tone={tone} />
       </div>
     </article>
   );
@@ -188,6 +203,7 @@ export default function Journal({
   filters,
   onFilter,
   searchRef,
+  onCrossDay,
   canEdit,
   onCopy,
   onEdit,
@@ -197,6 +213,7 @@ export default function Journal({
   filters: Filters;
   onFilter: (next: Filters) => void;
   searchRef?: RefObject<HTMLInputElement | null>;
+  onCrossDay?: () => void;
   canEdit: boolean;
   onCopy: (row: Transaction) => void;
   onEdit: (row: Transaction) => void;
@@ -209,8 +226,20 @@ export default function Journal({
       <div className="panel-head">
         <h2>当日流水</h2>
         <span className="panel-meta">
-          {journal ? `${journal.transactions.length} 笔` : "读取中"}
+          {journal
+            ? filtered
+              ? `匹配 ${journal.transactions.length} / 共 ${journal.day_count ?? journal.transactions.length} 笔`
+              : `${journal.transactions.length} 笔`
+            : "读取中"}
         </span>
+      </div>
+      <div className="toolbar">
+        <small>仅查 {journal?.date ?? "当前日期"}</small>
+        {onCrossDay && (
+          <button className="ghost small" onClick={onCrossDay}>
+            跨日查询流水
+          </button>
+        )}
       </div>
       <div className="filters">
         {FILTER_FIELDS.map(({ key, label, placeholder }, index) => (
@@ -218,6 +247,7 @@ export default function Journal({
             <span>{label}</span>
             <input
               ref={index === 0 ? searchRef : undefined}
+              title={index === 0 ? "聚焦搜索（/）" : undefined}
               aria-label={label}
               value={filters[key]}
               placeholder={placeholder}

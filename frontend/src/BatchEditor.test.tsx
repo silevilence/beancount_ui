@@ -101,6 +101,7 @@ function stubFetch(
   seed: Parameters<typeof setup>[0] = undefined,
   failures: {
     preview?: boolean;
+    previewOffline?: boolean;
     commit?: boolean;
     offline?: boolean;
     journal?: boolean;
@@ -120,6 +121,7 @@ function stubFetch(
       if (url.includes("income/days")) return ok([]);
       if (url.includes("templates")) return ok([]);
       if (url.includes("batch/preview")) {
+        if (failures.previewOffline) throw new Error("offline");
         if (failures.preview) return bad("第 1 笔：校验失败");
         return ok(preview(textOf(body, "request_id")));
       }
@@ -140,6 +142,7 @@ function setup(
   seed?: object,
   failures: {
     preview?: boolean;
+    previewOffline?: boolean;
     commit?: boolean;
     offline?: boolean;
     journal?: boolean;
@@ -341,7 +344,7 @@ it("淘宝订单处理默认今天，不沿用零笔草稿中旧的日常录入�
         target: { value: "Assets:Cash" },
       });
       fireEvent.click(
-        screen.getByLabelText("我已确认关联交易及负债 / 付款语义"),
+        screen.getByLabelText(/我已从|我已收到|我确认待付款减少/),
       );
       fireEvent.click(screen.getByRole("button", { name: "将处理加入草稿" }));
     };
@@ -666,7 +669,8 @@ it("预览失败保留草稿，版本冲突允许重新预览，模板日期保�
   fireEvent.click(screen.getByText("整批预览并校验"));
   expect(await screen.findByText(/校验失败/)).toBeInTheDocument();
   expect(tray().getByText("1 笔")).toBeInTheDocument();
-  fireEvent.click(screen.getByText("取消预览并修改"));
+  expect(screen.queryByText("已预览待确认")).not.toBeInTheDocument();
+  expect(tray().getByRole("button", { name: "取回修改" })).toBeEnabled();
   failures.preview = false;
   fireEvent.click(screen.getByText("整批预览并校验"));
   await screen.findByText("确认整批入账");
@@ -738,9 +742,9 @@ it("业务面板加入的草稿进入托盘并标注待预览", async () => {
     target: { value: "CNY" },
   });
   fireEvent.click(screen.getByText("生成分录"));
-  fireEvent.click(await screen.findByText("将核对结果加入草稿"));
+  fireEvent.click(await screen.findByText("将转账加入草稿"));
   expect(tray().getByText("1 笔")).toBeInTheDocument();
-  expect(tray().getByText("日常消费 · 原文")).toBeInTheDocument();
+  expect(tray().getByText("转账 · 原文")).toBeInTheDocument();
   expect(tray().getByText(/金额以预览为准/)).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: /高级分录/ }));
   fireEvent.change(screen.getByLabelText("高级业务路由"), {
@@ -767,4 +771,126 @@ it("ctrl 加回车加入草稿，可在托盘追加多笔", async () => {
   expect(tray().getByText("2 笔")).toBeInTheDocument();
   fireEvent.click(screen.getByText("整批预览并校验"));
   expect(await screen.findByText("第 1 笔")).toBeInTheDocument();
+});
+
+it("转账未完成的填写可跨面板恢复，余额断言可就地改日期", async () => {
+  setup({ form: base, items: [] });
+  fireEvent.click(screen.getByRole("button", { name: /转账 \/ 还款 \/ 余额/ }));
+  fireEvent.change(screen.getByLabelText("转入金额"), {
+    target: { value: "77" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: /高级分录 多分录/ }));
+  fireEvent.click(screen.getByRole("button", { name: /转账 \/ 还款 \/ 余额/ }));
+  expect(screen.getByLabelText("转入金额")).toHaveValue("77");
+  fireEvent.click(screen.getByRole("button", { name: "余额断言" }));
+  fireEvent.change(screen.getByLabelText("核对日期（当日开始时）"), {
+    target: { value: "2026-09-15" },
+  });
+  fireEvent.change(screen.getByLabelText("核对日期（当日开始时）"), {
+    target: { value: "" },
+  });
+  expect(screen.getByLabelText("核对日期（当日开始时）")).toHaveValue(
+    "2026-09-15",
+  );
+  expect(JSON.parse(localStorage.getItem(draftKey(journal))!).form.date).toBe(
+    "2026-09-15",
+  );
+});
+
+it("预览网络中断后重开沿用原批次，服务器拒绝后直接取回第 1 笔", async () => {
+  const failures = { previewOffline: true, preview: false };
+  const seed = { form: base, items: [{ business: "yuebao", entry: base }] };
+  const first = setup(seed, failures);
+  fireEvent.click(screen.getByText("整批预览并校验"));
+  await screen.findByText("预览结果待核对");
+  const pending = JSON.parse(localStorage.getItem(draftKey(journal))!).pending;
+  expect(pending.request_id).toBeTruthy();
+  expect(screen.queryByText("确认整批入账")).not.toBeInTheDocument();
+  first.unmount();
+  failures.previewOffline = false;
+  failures.preview = true;
+  const second = setup(undefined, failures);
+  fireEvent.click(screen.getByText("整批预览并校验"));
+  const fix = await screen.findByRole("button", { name: "修改第 1 笔" });
+  expect(
+    second.requests.find((r) => r.url.includes("/batch/preview"))?.body,
+  ).toMatchObject({ request_id: pending.request_id });
+  fireEvent.click(fix);
+  expect(screen.getByText(/正在修改第 1 笔/)).toBeVisible();
+  expect(screen.getByLabelText("到账金额")).toHaveValue(base.amount);
+  expect(tray().getByText("0 笔")).toBeInTheDocument();
+});
+it("已有还款原文草稿标出业务与账户，取回后保留完整原文", async () => {
+  const raw =
+    '2026-09-29 * "信用账户还款"\n  Assets:Cash -20 CNY\n  Liabilities:Card 20 CNY\n';
+  setup({
+    form: base,
+    items: [{ business: "ordinary", accountOperation: "repayment", raw }],
+  });
+  expect(tray().getByText("信用账户还款 · 原文")).toBeVisible();
+  fireEvent.click(tray().getByRole("button", { name: "取回修改" }));
+  expect(screen.getByLabelText("高级 Beancount 原文")).toHaveValue(raw);
+});
+
+it("逐日收益在切换作业、重开和校验失败后保留原金额，加入时只清已入托盘的日期", async () => {
+  const a = "2026-09-18",
+    b = "2026-09-19";
+  localStorage.setItem(
+    draftKey(journal),
+    JSON.stringify({
+      form: base,
+      items: [],
+      incomeValues: { [a]: "0.47" },
+      incomeRange: { start: a, end: b },
+      incomeAccounts: { category: "Income:Salary", payment: "Assets:Cash" },
+    }),
+  );
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string) =>
+      ok(
+        url.includes("/income/days")
+          ? [
+              { date: a, records: [] },
+              { date: b, records: [] },
+            ]
+          : url.includes("/templates")
+            ? []
+            : journal,
+      ),
+    ),
+  );
+  const income = () =>
+    fireEvent.click(
+      within(screen.getByRole("navigation", { name: "作业类型" })).getByRole(
+        "button",
+        { name: /余额宝收益/ },
+      ),
+    );
+  const open = () => render(<BatchEditor {...props} />);
+  const first = open();
+  income();
+  expect(await screen.findByLabelText(`实际收益 ${a}`)).toHaveValue("0.47");
+  fireEvent.change(screen.getByLabelText(`实际收益 ${b}`), {
+    target: { value: "0.3.1" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: /转账 \/ 还款 \/ 余额/ }));
+  income();
+  expect(await screen.findByLabelText(`实际收益 ${b}`)).toHaveValue("0.3.1");
+  first.unmount();
+  open();
+  income();
+  expect(await screen.findByLabelText(`实际收益 ${b}`)).toHaveValue("0.3.1");
+  expect(
+    screen.getByRole("button", { name: "将已填收益加入草稿" }),
+  ).toBeDisabled();
+  fireEvent.change(screen.getByLabelText(`实际收益 ${b}`), {
+    target: { value: "0.31" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "将已填收益加入草稿" }));
+  const saved = JSON.parse(localStorage.getItem(draftKey(journal))!);
+  expect(
+    saved.items.map((item: { entry: { amount: string } }) => item.entry.amount),
+  ).toEqual(["0.47", "0.31"]);
+  expect(saved.incomeValues).toEqual({});
 });

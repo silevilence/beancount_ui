@@ -1,7 +1,8 @@
+import { normalizeAmount } from "./amounts";
 import { useActionDialog } from "./useActionDialog";
 import { useEffect, useRef, useState } from "react";
 import type { Journal } from "./api";
-import { api, reasonOf } from "./api";
+import { api, ApiError, reasonOf } from "./api";
 import { post } from "./api";
 import type { ManagedOrder } from "./OrderPage";
 import { requestId } from "./requestId";
@@ -25,12 +26,20 @@ export interface ReceiptPreview {
   received_date: string;
   receipt_saved: boolean;
   settlement_status: string;
+  settlement_summary?: {
+    amount: string;
+    currency: string;
+    account: string;
+    unpaid_after: string;
+  } | null;
   settlement_error?: string;
   actions: {
     name: string;
     quantity: string;
     unit: string;
     stock_amount: string;
+    stock_unit?: string | null;
+    remaining_after?: string;
     product_id: number | null;
     unit_price: string;
     currency: string;
@@ -40,6 +49,24 @@ export interface ReceiptPreview {
   }[];
   financial: { items: { raw: string }[]; diffs: Record<string, string> } | null;
   operations: StockOperation[];
+}
+export function SettlementSummary({ receipt }: { receipt: ReceiptPreview }) {
+  const summary = receipt.settlement_summary;
+  return summary ? (
+    <p>
+      本次结算 {summary.amount} {summary.currency} · 付款账户 {summary.account}{" "}
+      · 本次结算后待付 {summary.unpaid_after} {summary.currency}
+    </p>
+  ) : null;
+}
+export function receiptConfirmLabel(
+  bill: boolean,
+  stock: boolean,
+  batch = false,
+) {
+  const action = batch ? "确认整批收货" : "确认本次收货";
+  if (bill && stock) return `${action}、记账并入库`;
+  return action + (bill ? "并记账" : stock ? "并入库" : "");
 }
 interface Pending {
   body: Record<string, unknown>;
@@ -110,9 +137,7 @@ export default function ReceiptEditor({
   const [settleDate, setSettleDate] = useState(
     draft?.body.settlement?.date ?? shanghaiToday(),
   );
-  const [amount, setAmount] = useState(
-    draft?.body.settlement?.amount ?? order.source.unpaid,
-  );
+  const [amount, setAmount] = useState(draft?.body.settlement?.amount ?? "");
   const [account, setAccount] = useState(draft?.body.settlement?.account ?? "");
   const { confirm, actionDialog } = useActionDialog();
   const [busy, setBusy] = useState(false);
@@ -126,6 +151,7 @@ export default function ReceiptEditor({
   useEffect(() => {
     if (previousRemaining.current === remainingKey) return;
     previousRemaining.current = remainingKey;
+    setAmount("");
     setLines((previous) =>
       previous.map((line) => ({
         ...line,
@@ -157,7 +183,7 @@ export default function ReceiptEditor({
   }
   useEffect(() => {
     if (linked) void loadOptions();
-  }, [order.id]);
+  }, [order.id, linked]);
   useEffect(() => {
     setLines((previous) =>
       previous.map((line) => {
@@ -206,13 +232,85 @@ export default function ReceiptEditor({
       setBusy(false);
     }
   }
+  const activeLines = lines.filter(
+    (line) => Number(normalizeAmount(line.quantity)) > 0,
+  );
+  const willStock = activeLines.some((line) =>
+    order.items.some((item) => item.id === line.item_id && item.product_id),
+  );
+  const needOptions =
+    willStock && (!options || optionsLoading || !!optionsError);
+  function submit(stage: boolean) {
+    return work(async () => {
+      for (const line of lines) {
+        const item = order.items.find((i) => i.id === line.item_id)!;
+        const quantity = normalizeAmount(line.quantity);
+        if (
+          !/^(?:\d+(?:\.\d{0,8})?|\.\d{1,8})$/.test(quantity) ||
+          Number(quantity) > Number(item.remaining)
+        )
+          throw new Error(
+            `${item.name}：本次实收「${line.quantity || "空"}」，请填写 0 至 ${item.remaining} ${item.unit}，最多 8 位小数。`,
+          );
+      }
+      if (!activeLines.length) throw new Error("请填写本次收货数量");
+      if (!date || (order.source.date && date < order.source.date))
+        throw new Error(`到货日期应为购买日期 ${order.source.date} 或之后。`);
+      const paid = normalizeAmount(amount);
+      if (
+        settle &&
+        (!account ||
+          !settleDate ||
+          !/^(?:\d+(?:\.\d{0,8})?|\.\d{1,8})$/.test(paid) ||
+          Number(paid) <= 0 ||
+          Number(paid) > Number(order.source.unpaid))
+      )
+        throw new Error(
+          `请填写账单金额与账户。本次实际扣款应大于 0 且不超过 ${order.source.unpaid} ${order.source.currency ?? ""}。`,
+        );
+      const body = {
+        request_id: requestId(),
+        order_id: order.id,
+        received_date: date,
+        lines: activeLines.map((line) => ({
+          ...line,
+          quantity: normalizeAmount(line.quantity),
+          location_id: line.location_id ? Number(line.location_id) : null,
+          best_before_date: line.best_before_date || null,
+          unit_price: line.unit_price || null,
+        })),
+        settlement: settle ? { date: settleDate, amount: paid, account } : null,
+      };
+      if (stage) {
+        onStage?.({
+          order,
+          body,
+          manualExpiry: [...manualExpiry.current],
+          manualLocation: [...manualLocation.current],
+        });
+        return;
+      }
+      persist({ body });
+      try {
+        const preview = await post<ReceiptPreview>(
+          "/fulfillment/receipt/preview",
+          body,
+        );
+        persist({ body, preview });
+      } catch (e) {
+        if (e instanceof ApiError && [409, 422].includes(e.status))
+          persist(null);
+        throw e;
+      }
+    });
+  }
   const preview = pending?.preview;
   return (
     <section className="inventory-row">
       {actionDialog}
-      <h3>{linked ? "确认收货并入库" : "确认实物收货"}</h3>
+      <h3>{willStock ? "确认收货并入库" : "确认实物收货"}</h3>
       {error && <Notice tone="error">{error}</Notice>}
-      {optionsError && (
+      {optionsError && willStock && (
         <Notice tone="error">
           {optionsError}{" "}
           <button disabled={optionsLoading} onClick={() => void loadOptions()}>
@@ -230,9 +328,12 @@ export default function ReceiptEditor({
               : result.settlement_status === "abandoned"
                 ? "原账单请求已结束，可在下方重新填写并确认收货。"
                 : `账单未保存，已暂停入库：${result.settlement_error}`}
+          {result.settlement_status === "done" && (
+            <SettlementSummary receipt={result} />
+          )}
         </Notice>
       )}
-      {result && (
+      {result && result.operations.length > 0 && (
         <OperationStatus
           operations={result.operations}
           onChanged={async (operation) => {
@@ -364,6 +465,17 @@ export default function ReceiptEditor({
             {settle && (
               <>
                 <h4>本次收货账单</h4>
+                <p>
+                  剩余待付 {order.source.unpaid} {order.source.currency}
+                  ，请按本次实际扣款填写。
+                </p>
+                <button
+                  type="button"
+                  className="ghost small"
+                  onClick={() => setAmount(order.source.unpaid)}
+                >
+                  结清整单剩余金额
+                </button>
                 <label>
                   账单日期
                   <input
@@ -394,64 +506,28 @@ export default function ReceiptEditor({
                 />
               </>
             )}
-            <button
-              disabled={
-                linked && (!options || optionsLoading || !!optionsError)
-              }
-              onClick={() =>
-                void work(async () => {
-                  const body = {
-                    request_id: requestId(),
-                    order_id: order.id,
-                    received_date: date,
-                    lines: lines
-                      .filter((l) => l.quantity !== "0")
-                      .map((l) => ({
-                        ...l,
-                        location_id: l.location_id
-                          ? Number(l.location_id)
-                          : null,
-                        best_before_date: l.best_before_date || null,
-                        unit_price: l.unit_price || null,
-                      })),
-                    settlement: settle
-                      ? { date: settleDate, amount, account }
-                      : null,
-                  };
-                  if (onStage) {
-                    if (!body.lines.length)
-                      throw new Error("请填写本次收货数量");
-                    if (settle && (!account || !amount))
-                      throw new Error("请填写账单金额与账户");
-                    onStage({
-                      order,
-                      body,
-                      manualExpiry: [...manualExpiry.current],
-                      manualLocation: [...manualLocation.current],
-                    });
-                    setError("");
-                    return;
-                  }
-                  persist({ body });
-                  const p = await post<ReceiptPreview>(
-                    "/fulfillment/receipt/preview",
-                    body,
-                  );
-                  persist({ body, preview: p });
-                })
-              }
-            >
-              {onStage
-                ? draft
-                  ? "更新收货草稿"
-                  : "加入批量收货"
-                : "预览收货与入库"}
-            </button>
+            {!draft && (
+              <button disabled={needOptions} onClick={() => void submit(false)}>
+                预览本次收货
+              </button>
+            )}
+            {onStage && (
+              <button
+                className="ghost"
+                disabled={needOptions}
+                onClick={() => void submit(true)}
+              >
+                {draft ? "更新收货草稿" : "加入批量收货"}
+              </button>
+            )}
           </fieldset>
         </>
       )}
       {pending && (
         <>
+          {!preview && (
+            <p>预览尚未取得结果。可恢复收货预览，或取消预览后修改本次输入。</p>
+          )}
           {preview && (
             <>
               <p>实物到货日期：{preview.received_date}</p>
@@ -459,12 +535,19 @@ export default function ReceiptEditor({
                 <p key={i}>
                   {a.name} · 收货 {a.quantity} {a.unit}{" "}
                   {a.product_id
-                    ? `→ Grocy #${a.product_id} 入库 ${a.stock_amount}，单价 ${a.unit_price} ${a.currency}，位置 ${a.location_name ?? options?.locations.find((l) => String(l.id) === String(a.location_id))?.name ?? "需重新核对位置"}，保质期 ${a.best_before_date}`
+                    ? `→ Grocy #${a.product_id} 入库 ${a.stock_amount}${a.stock_unit ? ` ${a.stock_unit}` : ""}，单价 ${a.unit_price} ${a.currency}，位置 ${a.location_name ?? options?.locations.find((l) => String(l.id) === String(a.location_id))?.name ?? "需重新核对位置"}，保质期 ${a.best_before_date}`
                     : "· 仅记录收货"}
+                  {a.remaining_after != null &&
+                    ` · 收货后待收 ${a.remaining_after} ${a.unit}`}
                 </p>
               ))}
+              <SettlementSummary receipt={preview} />
               {preview.financial && (
-                <p>确认后先保存以下账单，再执行上述入库。</p>
+                <p>
+                  {preview.actions.some((a) => a.product_id)
+                    ? "确认后先保存账单，再记录收货与入库。"
+                    : "确认后保存账单与本次实收数量。"}
+                </p>
               )}
               {preview.financial ? (
                 Object.entries(preview.financial.diffs).map(([f, d]) => (
@@ -509,21 +592,23 @@ export default function ReceiptEditor({
                 核对并重新填写账单
               </button>
             )}
-            <button
-              disabled={busy}
-              className="ghost"
-              onClick={() =>
-                void work(async () => {
-                  const p = await post<ReceiptPreview>(
-                    "/fulfillment/receipt/preview",
-                    pending.body,
-                  );
-                  persist({ ...pending, preview: p });
-                })
-              }
-            >
-              恢复收货预览
-            </button>
+            {(!preview || pending.uncertain) && (
+              <button
+                disabled={busy}
+                className="ghost"
+                onClick={() =>
+                  void work(async () => {
+                    const p = await post<ReceiptPreview>(
+                      "/fulfillment/receipt/preview",
+                      pending.body,
+                    );
+                    persist({ ...pending, preview: p });
+                  })
+                }
+              >
+                恢复收货预览
+              </button>
+            )}
             {preview && (
               <button
                 disabled={busy}
@@ -555,9 +640,10 @@ export default function ReceiptEditor({
               >
                 {pending.uncertain
                   ? "恢复原收货请求"
-                  : preview.financial
-                    ? "确认收货：记账并入库"
-                    : "确认收货并入库"}
+                  : receiptConfirmLabel(
+                      !!preview.financial,
+                      preview.actions.some((a) => a.product_id),
+                    )}
               </button>
             )}
             {!pending.uncertain && (

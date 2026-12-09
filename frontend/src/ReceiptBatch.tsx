@@ -10,7 +10,11 @@ import { post, reasonOf, type Journal } from "./api";
 import { requestId } from "./requestId";
 import { confirmEntryDates } from "./confirmEntryDates";
 import type { ReceiptDraft } from "./receiptDraft";
-import type { ReceiptPreview } from "./ReceiptEditor";
+import {
+  SettlementSummary,
+  receiptConfirmLabel,
+  type ReceiptPreview,
+} from "./ReceiptEditor";
 import Diff from "./Diff";
 import OperationStatus, {
   updateStockOperation,
@@ -126,7 +130,7 @@ export default function ReceiptBatch({
         逐单填写后加入这里，一次预览全部账单和入库内容，再统一确认。
       </p>
       {error && <Notice tone="error">{error}</Notice>}
-      {!pending &&
+      {!result &&
         drafts.map((d) => (
           <article className="inventory-row" key={d.order.id}>
             <strong>
@@ -152,14 +156,17 @@ export default function ReceiptBatch({
             <div className="toolbar">
               <button
                 className="ghost"
-                disabled={busy}
-                onClick={() => onEdit(d.order.id)}
+                disabled={busy || !!pending?.uncertain}
+                onClick={() => {
+                  if (pending) persist(null);
+                  onEdit(d.order.id);
+                }}
               >
                 编辑该单
               </button>
               <button
                 className="ghost"
-                disabled={busy}
+                disabled={busy || !!pending}
                 onClick={() =>
                   onDraftsChange(
                     drafts.filter((r) => r.order.id !== d.order.id),
@@ -184,41 +191,53 @@ export default function ReceiptBatch({
                 <p key={index}>
                   {a.name} · 收货 {a.quantity} {a.unit}
                   {a.product_id
-                    ? ` → 入库 ${a.stock_amount}，位置：${a.location_name ?? "需核对"}，到期日期：${a.best_before_date}，单价 ${a.unit_price} ${a.currency}`
+                    ? ` → 入库 ${a.stock_amount}${a.stock_unit ? ` ${a.stock_unit}` : ""}，位置：${a.location_name ?? "需核对"}，到期日期：${a.best_before_date}，单价 ${a.unit_price} ${a.currency}`
                     : " · 仅记录收货"}
+                  {a.remaining_after != null &&
+                    ` · 收货后待收 ${a.remaining_after} ${a.unit}`}
                 </p>
               ))}
               <p>
-                {r.financial ? "先保存账单，再入库" : "不新增账务"}
-                {r.receipt_saved && " · 收货已保存"}
+                {r.financial
+                  ? r.settlement_status === "done"
+                    ? "账单已保存"
+                    : "本次需记账"
+                  : "不新增账务"}
+                {r.receipt_saved ? " · 收货已保存" : " · 等待确认收货"}
+                {r.actions.some((a) => a.product_id) &&
+                  !r.operations.length &&
+                  " · 等待入库"}
               </p>
+              <SettlementSummary receipt={r} />
               {(r.error || r.settlement_error) && (
                 <Notice tone="error">{r.error || r.settlement_error}</Notice>
               )}
-              <OperationStatus
-                operations={r.operations}
-                onChanged={async (operation) => {
-                  const current = parsePending(readSnapshot());
-                  if (current?.preview?.request_id === result.request_id) {
-                    const receipts = current.preview.receipts.map((item) =>
-                      item.request_id === r.request_id
-                        ? {
-                            ...item,
-                            operations: updateStockOperation(
-                              item.operations,
-                              operation,
-                            ),
-                          }
-                        : item,
-                    );
-                    persist({
-                      ...current,
-                      preview: { ...current.preview, receipts },
-                    });
-                  }
-                  await onChanged(operation);
-                }}
-              />
+              {r.operations.length > 0 && (
+                <OperationStatus
+                  operations={r.operations}
+                  onChanged={async (operation) => {
+                    const current = parsePending(readSnapshot());
+                    if (current?.preview?.request_id === result.request_id) {
+                      const receipts = current.preview.receipts.map((item) =>
+                        item.request_id === r.request_id
+                          ? {
+                              ...item,
+                              operations: updateStockOperation(
+                                item.operations,
+                                operation,
+                              ),
+                            }
+                          : item,
+                      );
+                      persist({
+                        ...current,
+                        preview: { ...current.preview, receipts },
+                      });
+                    }
+                    await onChanged(operation);
+                  }}
+                />
+              )}
             </article>
           ))}
           {result.financial && (
@@ -280,7 +299,15 @@ export default function ReceiptBatch({
               })
             }
           >
-            {pending?.uncertain ? "恢复原批次" : "确认整批记账与入库"}
+            {pending?.uncertain
+              ? "恢复原批次"
+              : receiptConfirmLabel(
+                  !!result.financial,
+                  result.receipts.some((r) =>
+                    r.actions.some((a) => a.product_id),
+                  ),
+                  true,
+                )}
           </button>
         )}
         {pending && result?.status !== "done" && (

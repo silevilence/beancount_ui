@@ -54,6 +54,8 @@ export default function IncomeDays({
   onRangeChange,
   selectedAccounts,
   onAccountsChange,
+  savedValues,
+  onValuesChange,
 }: {
   date: string;
   accounts: Journal["accounts"];
@@ -63,6 +65,8 @@ export default function IncomeDays({
   onRangeChange?: (range: IncomeRange) => void;
   selectedAccounts?: IncomeAccounts;
   onAccountsChange?: (accounts: IncomeAccounts) => boolean | void;
+  savedValues?: Record<string, string>;
+  onValuesChange?: (values: Record<string, string>, range: IncomeRange) => void;
 }) {
   const [localRange, setLocalRange] = useState<IncomeRange>();
   const selectedRange = onRangeChange ? range : localRange;
@@ -73,7 +77,15 @@ export default function IncomeDays({
   const automatic = !selectedRange;
   const automaticDate = automatic ? date : undefined;
   const [rows, setRows] = useState<IncomeDay[]>([]);
-  const [values, setValues] = useState<Record<string, string>>({});
+  const [localValues, setLocalValues] = useState<Record<string, string>>({});
+  const values = onValuesChange ? (savedValues ?? {}) : localValues;
+  function changeValue(day: string, value: string) {
+    const next = { ...values };
+    if (value) next[day] = value;
+    else delete next[day];
+    if (onValuesChange) onValuesChange(next, { start, end });
+    else setLocalValues(next);
+  }
   const [localAccounts, setLocalAccounts] = useState<IncomeAccounts>();
   const chosen = onAccountsChange ? selectedAccounts : localAccounts;
   const category = incomeAccount(accounts, "Income:", chosen?.category);
@@ -121,23 +133,30 @@ export default function IncomeDays({
   }, [automaticDate]);
   const blank = rows.filter((r) => !r.records.length);
   const recorded = rows.length - blank.length;
+  const outside = Object.keys(values)
+    .filter((day) => day < start || day > end)
+    .sort();
   const filled = blank.filter((r) => (values[r.date] ?? "").trim() !== "");
   const valid = filled.filter((r) =>
     AMOUNT.test(normalizeAmount(values[r.date])),
   );
-  const hasInvalid = filled.length !== valid.length;
+  const invalidDates = new Set(
+    filled.filter((row) => !valid.includes(row)).map((row) => row.date),
+  );
+  const hasInvalid = invalidDates.size > 0;
   const totals = hasInvalid
     ? []
     : sumByCurrency(
         valid.map((r) => ({ amount: values[r.date], currency: "CNY" })),
       );
-  const ready = Boolean(category && payment && valid.length);
+  const ready = Boolean(category && payment && valid.length && !hasInvalid);
   return (
     <section className="file-card">
       <div className="work-head">
         <h3>余额宝逐日收益补录</h3>
         <p>
           只填写实际收益，空白不补零、不推算；已有日期请进入更正。支持一次补录多天，统一进入整批预览。
+          {onValuesChange && "填写会保存在本机，加入托盘后计入待入账笔数。"}
         </p>
       </div>
       <div className="day-toolbar">
@@ -175,6 +194,12 @@ export default function IncomeDays({
           已记录 {recorded} 天 · 待补 {blank.length} 天
         </span>
       </div>
+      {!!outside.length && (
+        <Notice>
+          区间外还有 {outside.length} 天已填写的收益：{outside.join("、")}
+          。可切换日期范围继续补录。
+        </Notice>
+      )}
       {error && <Notice tone="error">{error}</Notice>}
       <form
         onSubmit={(e) => {
@@ -196,7 +221,12 @@ export default function IncomeDays({
             })),
           );
           if (added === false) return;
-          setValues({});
+          if (!onValuesChange)
+            setLocalValues((previous) => {
+              const next = { ...previous };
+              for (const row of valid) delete next[row.date];
+              return next;
+            });
         }}
       >
         <div className="form-grid">
@@ -242,6 +272,19 @@ export default function IncomeDays({
                 {r.records.length ? (
                   <>
                     <Chip tone="ok">已记录</Chip>
+                    {values[r.date] && (
+                      <Notice tone="warn">
+                        这天已有记录，先前填写的 {values[r.date]}{" "}
+                        仍保留。请与下方原文核对。
+                        <button
+                          type="button"
+                          className="ghost small"
+                          onClick={() => changeValue(r.date, "")}
+                        >
+                          清除这天未加入的金额
+                        </button>
+                      </Notice>
+                    )}
                     {r.records.map((row) => (
                       <div key={row.id}>
                         <pre className="result-raw">{row.raw}</pre>
@@ -262,18 +305,24 @@ export default function IncomeDays({
                       <span>实际收益 {r.date}</span>
                       <input
                         aria-label={`实际收益 ${r.date}`}
+                        aria-invalid={invalidDates.has(r.date)}
+                        aria-describedby={
+                          invalidDates.has(r.date)
+                            ? `income-error-${r.date}`
+                            : undefined
+                        }
                         inputMode="decimal"
                         value={values[r.date] ?? ""}
                         onBlur={(e) =>
-                          setValues({
-                            ...values,
-                            [r.date]: normalizeAmount(e.target.value),
-                          })
+                          changeValue(r.date, normalizeAmount(e.target.value))
                         }
-                        onChange={(e) =>
-                          setValues({ ...values, [r.date]: e.target.value })
-                        }
+                        onChange={(e) => changeValue(r.date, e.target.value)}
                       />
+                      {invalidDates.has(r.date) && (
+                        <small id={`income-error-${r.date}`} role="alert">
+                          {r.date} 的金额格式有误，请填写数字，例如 0.36。
+                        </small>
+                      )}
                     </label>
                   </>
                 )}

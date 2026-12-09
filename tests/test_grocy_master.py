@@ -101,3 +101,27 @@ def test_product_hierarchy_fields_and_partial_update_preserved(ledger, monkeypat
     request.request_id = uuid4()
     with pytest.raises(ValueError, match="自己"):
         service.change(request)
+
+
+def test_known_unsent_master_change_can_be_corrected(ledger):
+    service = MasterData(Writer(ledger))
+    request = EntityChange(
+        request_id=uuid4(), instance_id="offline", entity="locations", data={"name": "冰箱"}
+    )
+    result = service.change(request)
+    assert result["status"] == "rejected"
+    assert "未发送" in result["message"]
+
+
+def test_master_delete_with_confirmed_foreign_key_reference(ledger, monkeypatch):
+    def blocked(*args, **kwargs):
+        raise GrocyError("remote_error", "FOREIGN KEY constraint failed")
+
+    monkeypatch.setattr(Grocy, "request", blocked)
+    service = MasterData(Writer(ledger))
+    request = EntityChange(
+        request_id=uuid4(), instance_id="one", entity="locations", entity_id=3, delete=True
+    )
+    result = service.change(request)
+    assert result["status"] == "rejected"
+    assert "引用" in result["message"]

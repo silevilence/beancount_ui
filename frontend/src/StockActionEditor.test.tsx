@@ -101,6 +101,10 @@ it("手动入库自动计算到期日期，购买日期变化时联动且保留�
     target: { value: "2026-12-29" },
   });
   expect(screen.getByLabelText("保质期日期")).toHaveValue("2027-01-05");
+  fireEvent.change(screen.getByLabelText("每库存单位价格（CNY）"), {
+    target: { value: "0" },
+  });
+  fireEvent.click(screen.getByLabelText(/本次入库与订单收货无关/));
   fireEvent.click(screen.getByText("预览库存动作"));
   await screen.findByText("确认库存操作");
   expect(JSON.parse(String(fetch.mock.calls[0]?.[1]?.body))).toMatchObject({
@@ -108,6 +112,7 @@ it("手动入库自动计算到期日期，购买日期变化时联动且保留�
     best_before_date: "2027-01-05",
   });
   fireEvent.click(screen.getByText("取消库存预览"));
+  await screen.findByLabelText("库存动作");
   fireEvent.change(screen.getByLabelText("保质期日期"), {
     target: { value: "2027-02-01" },
   });
@@ -224,7 +229,7 @@ it.each(["consume", "open"])(
       target: { value: "2" },
     });
     const button = screen.getByRole("button", {
-      name: action === "open" ? "全部开封" : "全部消耗",
+      name: action === "open" ? /^开封这批/ : /^用完这批/,
     });
     fireEvent.click(button);
     expect(screen.getByLabelText("数量（瓶）")).toHaveValue(
@@ -282,13 +287,13 @@ it("全部数量按钮在无可操作批次时禁用，入库和转移不显示"
   fireEvent.change(screen.getByLabelText("库存动作"), {
     target: { value: "open" },
   });
-  expect(screen.getByRole("button", { name: "全部开封" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: /^开封这批/ })).toBeDisabled();
   for (const action of ["add", "transfer"]) {
     fireEvent.change(screen.getByLabelText("库存动作"), {
       target: { value: action },
     });
     expect(
-      screen.queryByRole("button", { name: /全部消耗|全部开封/ }),
+      screen.queryByRole("button", { name: /用完这批|开封这批/ }),
     ).not.toBeInTheDocument();
   }
 });
@@ -538,9 +543,9 @@ it("开封仅列未开封库存，切换动作清除批次并保留完整入库�
     within(screen.getByLabelText("来源位置")).getAllByRole("option"),
   ).toHaveLength(1);
   const batches = screen.getByLabelText("批次（开封必须选择）");
-  expect(batches).toHaveValue("");
+  expect(batches).toHaveValue("unopened");
   expect(within(batches).getAllByRole("option")).toHaveLength(2);
-  expect(screen.getByText("预览库存动作")).toBeDisabled();
+  expect(screen.getByText("预览库存动作")).toBeEnabled();
   fireEvent.change(batches, { target: { value: "unopened" } });
   fireEvent.click(screen.getByText("预览库存动作"));
   expect(await screen.findByText("开封后自动转移至：厨房")).toBeInTheDocument();
@@ -550,13 +555,14 @@ it("开封仅列未开封库存，切换动作清除批次并保留完整入库�
     stock_id: "unopened",
   });
   fireEvent.click(screen.getByText("取消库存预览"));
+  await screen.findByLabelText("库存动作");
   fireEvent.change(screen.getByLabelText("库存动作"), {
     target: { value: "transfer" },
   });
   expect(screen.getByLabelText("批次（开封必须选择）")).toHaveValue("");
   expect(
     within(screen.getByLabelText("目标位置")).getAllByRole("option"),
-  ).toHaveLength(3);
+  ).toHaveLength(2);
   fireEvent.change(screen.getByLabelText("库存动作"), {
     target: { value: "add" },
   });
@@ -586,7 +592,8 @@ it("库存刷新后回退到剩余位置，无库存时禁止预览但允许手�
   fireEvent.change(screen.getByLabelText("库存动作"), {
     target: { value: "add" },
   });
-  expect(screen.getByText("预览库存动作")).toBeEnabled();
+  expect(screen.getByText("预览库存动作")).toBeDisabled();
+  expect(screen.getByText("请填写单位价格，可填 0")).toBeInTheDocument();
 });
 
 it("按产品默认数量预填消耗和开封，仍可手改", async () => {
@@ -599,7 +606,15 @@ it("按产品默认数量预填消耗和开封，仍可手改", async () => {
     <StockActionEditor
       product={configured}
       data={data}
-      entries={[]}
+      entries={[
+        {
+          id: 1,
+          stock_id: "batch",
+          amount: "30",
+          location_id: 1,
+          open: 0,
+        } as StockEntry,
+      ]}
       onChanged={async () => {}}
     />,
   );
@@ -616,7 +631,15 @@ it("按产品默认数量预填消耗和开封，仍可手改", async () => {
     <StockActionEditor
       product={{ ...configured, quick_open_amount: "48" }}
       data={data}
-      entries={[]}
+      entries={[
+        {
+          id: 1,
+          stock_id: "batch",
+          amount: "30",
+          location_id: 1,
+          open: 0,
+        } as StockEntry,
+      ]}
       onChanged={async () => {}}
     />,
   );
@@ -642,7 +665,15 @@ it.each([undefined, "bad", "0", "-2", "Infinity"])(
           quick_open_amount: value,
         }}
         data={data}
-        entries={[]}
+        entries={[
+          {
+            id: 1,
+            stock_id: "batch",
+            amount: "30",
+            location_id: 1,
+            open: 0,
+          } as StockEntry,
+        ]}
         onChanged={async () => {}}
       />,
     );
@@ -701,7 +732,11 @@ it("手动入库预览显示数量价格日期，取消不发送库存写入", a
     amount: "2",
   });
   fireEvent.click(screen.getByText("取消库存预览"));
-  expect(fetch).toHaveBeenCalledTimes(1);
+  await screen.findByLabelText("库存动作");
+  expect(fetch.mock.calls.map(([path]) => path)).toEqual([
+    "/api/grocy/manual/preview",
+    "/api/grocy/manual/cancel",
+  ]);
 });
 it("跨位置转移保留原批次，提交超时后恢复同一操作", async () => {
   let fail = true;
@@ -768,4 +803,115 @@ it("跨位置转移保留原批次，提交超时后恢复同一操作", async (
     { request_id: "transfer-original" },
     { request_id: "transfer-original" },
   ]);
+});
+
+it("原退货批次已用完时要求重选；服务端拒绝预览后可改数量继续", async () => {
+  const fetch = vi
+    .fn()
+    .mockResolvedValueOnce({
+      ok: false,
+      status: 409,
+      json: async () => ({ detail: "批次余量已变动" }),
+    })
+    .mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({ id: "ready", status: "draft" }),
+    });
+  vi.stubGlobal("fetch", fetch);
+  render(
+    <StockActionEditor
+      data={data}
+      product={product}
+      initialStockId="用完"
+      entries={[
+        {
+          id: 2,
+          location_id: 1,
+          stock_id: "替代",
+          amount: "3",
+          open: 0,
+        } as StockEntry,
+      ]}
+      onChanged={async () => {}}
+    />,
+  );
+  expect(screen.getByRole("button", { name: "预览库存动作" })).toBeDisabled();
+  fireEvent.change(screen.getByLabelText(/批次（/), {
+    target: { value: "替代" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "预览库存动作" }));
+  expect(await screen.findByText(/批次余量已变动/)).toBeVisible();
+  expect(
+    screen.queryByRole("heading", { name: "本次操作预览" }),
+  ).not.toBeInTheDocument();
+  fireEvent.change(screen.getByLabelText(/数量（/), { target: { value: "2" } });
+  fireEvent.click(screen.getByRole("button", { name: "预览库存动作" }));
+  expect(
+    await screen.findByRole("heading", { name: "本次操作预览" }),
+  ).toBeVisible();
+});
+
+it("预览连接中断可用原请求恢复，服务端已取消时回到表单", async () => {
+  const fetch = vi
+    .fn()
+    .mockRejectedValueOnce(new TypeError("连接中断"))
+    .mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({ status: "cancelled" }),
+    });
+  vi.stubGlobal("fetch", fetch);
+  render(
+    <StockActionEditor
+      data={data}
+      product={product}
+      entries={[
+        {
+          id: 1,
+          stock_id: "批次",
+          amount: "2",
+          open: 0,
+          location_id: 1,
+        } as StockEntry,
+      ]}
+      onChanged={async () => {}}
+    />,
+  );
+  fireEvent.click(screen.getByRole("button", { name: "预览库存动作" }));
+  expect(
+    await screen.findByRole("heading", { name: "等待读取原预览" }),
+  ).toBeVisible();
+  expect(
+    screen.queryByRole("button", { name: "确认库存操作" }),
+  ).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "恢复原预览" }));
+  expect(await screen.findByText("此预览已取消，请重新填写")).toBeVisible();
+  expect(fetch.mock.calls[0][1].body).toEqual(fetch.mock.calls[1][1].body);
+});
+
+it("新产品没有库存时从首次入库开始，已有库存的产品默认消耗", () => {
+  const view = render(
+    <StockActionEditor
+      product={product}
+      data={data}
+      entries={[]}
+      onChanged={async () => {}}
+    />,
+  );
+  expect(screen.getByLabelText("库存动作")).toHaveValue("add");
+  expect(screen.getByLabelText("入库位置")).toHaveValue(
+    String(product.location_id),
+  );
+  expect(screen.getByRole("button", { name: "预览库存动作" })).toBeDisabled();
+  view.unmount();
+  render(
+    <StockActionEditor
+      product={product}
+      data={data}
+      entries={[
+        { id: 4, stock_id: "在库", amount: "1", location_id: 1 } as StockEntry,
+      ]}
+      onChanged={async () => {}}
+    />,
+  );
+  expect(screen.getByLabelText("库存动作")).toHaveValue("consume");
 });

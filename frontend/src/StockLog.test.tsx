@@ -87,5 +87,58 @@ it("日志错误可重试，空结果与未知动作仍可查看", async () => {
   expect(
     screen.getByRole("heading", { name: "面包 · 库存日志" }),
   ).toBeInTheDocument();
-  expect(screen.getByText("撤销记录")).toBeInTheDocument();
+  expect(screen.getByText("撤销记录 #4")).toBeInTheDocument();
+});
+
+it("同一事务同一批次的两种转移写法显示双方位置；没有对应流水时只显示已知位置", async () => {
+  const events = [
+    {
+      id: 3,
+      transaction_id: "abc",
+      stock_id: "a",
+      transaction_type: "transfer_to",
+      amount: "1",
+      location_id: 2,
+    },
+    {
+      id: 2,
+      transaction_id: "abc",
+      stock_id: "a",
+      transaction_type: "transfer-from",
+      amount: "-1",
+      location_id: 1,
+    },
+    {
+      id: 1,
+      transaction_id: "xyz",
+      stock_id: "a",
+      transaction_type: "transfer-from",
+      amount: "-1",
+      location_id: 7,
+    },
+  ];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => ({
+      ok: true,
+      json: async () => ({
+        entries: events,
+        updated_at: "2026-12-09",
+        next_before: null,
+      }),
+    })),
+  );
+  render(
+    <StockLog
+      product={{ id: 3, name: "咖啡" }}
+      unit="罐"
+      locations={[
+        { id: 1, name: "橱柜" },
+        { id: 2, name: "桌面" },
+      ]}
+    />,
+  );
+  expect(await screen.findAllByText(/橱柜 → 桌面/)).toHaveLength(2);
+  expect(screen.getByRole("cell", { name: "7 a" })).toBeVisible();
+  expect(screen.getAllByRole("cell", { name: "-1 罐" })).toHaveLength(2);
 });

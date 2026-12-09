@@ -2,6 +2,7 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import { useState } from "react";
 import { expect, it, vi } from "vitest";
 import PurchaseItems, {
+  PurchaseSummary,
   blankItem,
   linkedItem,
   shortagePurchase,
@@ -249,4 +250,49 @@ it("优先产品换算，同单位不换算，缺失换算不可猜测", () => {
   expect(linkedItem({ ...product, id: 2 }, data).factor).toBe("10");
   expect(linkedItem({ ...product, qu_id_purchase: 1 }, data).factor).toBe("1");
   expect(linkedItem({ ...product, qu_id_purchase: 3 }, data).factor).toBe("");
+});
+
+it("缺货购买使用已有库存选项，预览分别说明关联商品与只收货商品", () => {
+  const data = {
+    instance_id: "one",
+    products: [
+      { id: 4, name: "面粉", qu_id_purchase: 2, qu_id_stock: 1 },
+      { id: 5, name: "旧米", active: 0 },
+    ],
+    units: [
+      { id: 1, name: "袋" },
+      { id: 2, name: "箱" },
+    ],
+    conversions: [{ from_qu_id: 2, to_qu_id: 1, factor: "5" }],
+  } as unknown as InventoryData;
+  const item = {
+    ...linkedItem(data.products[0], data),
+    quantity: "2",
+    allocated_amount: "80",
+    currency: "CNY",
+  };
+  const paper = { ...blankItem(), name: "纸巾", quantity: "1" };
+  const fetch = vi.fn();
+  vi.stubGlobal("fetch", fetch);
+  const view = render(
+    <PurchaseItems
+      items={[item]}
+      initialInventory={data}
+      onChange={vi.fn()}
+      amount="80"
+      currency="CNY"
+    />,
+  );
+  expect(screen.getByLabelText("关联 Grocy 产品")).toHaveValue("4");
+  expect(screen.getByRole("option", { name: "旧米（已停用）" })).toBeDisabled();
+  expect(screen.queryByText(/保存的关联，请刷新核对/)).toBeNull();
+  expect(fetch).not.toHaveBeenCalled();
+  view.rerender(<PurchaseSummary items={[item, paper]} />);
+  const [linked, unlinked] = screen.getAllByRole("listitem");
+  expect(linked).toHaveTextContent(
+    "面粉 × 2 箱 · 分配 80 CNY · 关联 Grocy #4（袋）",
+  );
+  expect(unlinked).toHaveTextContent("纸巾 × 1 件 · 仅跟踪收货");
+  view.rerender(<PurchaseSummary items={[]} />);
+  expect(screen.queryByRole("heading", { name: "本次购买商品" })).toBeNull();
 });

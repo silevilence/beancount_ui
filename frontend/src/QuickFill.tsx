@@ -83,7 +83,9 @@ export default function QuickFill({
     <section className="quick-fill" aria-label="快速填充设置">
       <div className="work-head">
         <h3>快速填充</h3>
-        <p>按业务保存到此浏览器；日期保持当前值，填写后仍需预览确认。</p>
+        <p>
+          个人填写模板按业务保存到此浏览器；日期保持当前值，填写后仍需预览确认。
+        </p>
       </div>
       {error && <Notice tone="error">{error}</Notice>}
       {message && <p role="status">{message}</p>}

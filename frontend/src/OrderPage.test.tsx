@@ -1,4 +1,10 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { expect, it, vi } from "vitest";
 import OrderPage from "./OrderPage";
 import type { Journal } from "./api";
@@ -215,10 +221,19 @@ it("列表显示备注并可搜索，多订单填写后统一预览提交且草�
   fireEvent.change(screen.getByLabelText("搜索订单"), {
     target: { value: "" },
   });
+  fireEvent.change(screen.getByLabelText("搜索订单"), {
+    target: { value: "食品0" },
+  });
+  expect(screen.queryByText("商店 · 订单1")).not.toBeInTheDocument();
+  fireEvent.change(screen.getByLabelText("搜索订单"), {
+    target: { value: "" },
+  });
   fireEvent.click(screen.getByText("商店 · 订单0"));
   fireEvent.click(screen.getByText("加入批量收货"));
   await screen.findByText("批量收货 · 1 个订单");
   fireEvent.click(screen.getByText("商店 · 订单1"));
+  expect(screen.getByLabelText("账单金额")).toHaveValue("");
+  fireEvent.click(screen.getByText("结清整单剩余金额"));
   fireEvent.change(screen.getByLabelText("账单账户"), {
     target: { value: "Assets:Cash" },
   });
@@ -238,7 +253,7 @@ it("列表显示备注并可搜索，多订单填写后统一预览提交且草�
   expect(body.receipts).toHaveLength(2);
   expect(body.receipts[0].settlement).toBeNull();
   expect(body.receipts[1].settlement.account).toBe("Assets:Cash");
-  fireEvent.click(screen.getByText("确认整批记账与入库"));
+  fireEvent.click(screen.getByText("确认整批收货并记账"));
   if (screen.queryByRole("button", { name: "按这些日期入账" }))
     fireEvent.click(screen.getByRole("button", { name: "按这些日期入账" }));
   await screen.findByText(/整批收货已保存/);
@@ -524,7 +539,9 @@ it("历史购买认领可预览取消，筛选分别读取付款与收货状态"
   );
   await screen.findByText("原购买发生变化，请核对账本。");
   expect(screen.getByText("未关联 Grocy")).toBeInTheDocument();
-  expect(screen.getByText(/2026.*已作废.*历史商品名称/)).toBeInTheDocument();
+  expect(
+    screen.getByText(/2026.*已作废.*历史商品名称 1 瓶/),
+  ).toBeInTheDocument();
   expect(screen.getByText("付款原文")).toBeInTheDocument();
   fireEvent.change(screen.getByLabelText("搜索订单"), {
     target: { value: "找不到" },
@@ -563,10 +580,180 @@ it("历史购买认领可预览取消，筛选分别读取付款与收货状态"
     target: { value: "paid" },
   });
   fireEvent.click(screen.getByText("预览认领"));
-  await screen.findByText("确认保存账务");
+  await screen.findByText("确认认领");
   fireEvent.click(screen.getByText("取消预览"));
   await waitFor(() =>
     expect(screen.queryByText("确认账务处理")).not.toBeInTheDocument(),
   );
   expect(fetch.mock.calls.some((c) => c[0].endsWith("/commit"))).toBe(false);
+});
+
+it.each(["保存认领", "核对旧请求"])(
+  "%s 后可直接打开时间范围外的原订单",
+  async (mode) => {
+    const key = "beancount-ui.orders.pending.claim-history";
+    const source = {
+      id: "source",
+      key: "stable",
+      payee: "书店",
+      narration: "旧书单",
+      date: "2025-01-02",
+      currency: "CNY",
+      total: "8",
+      raw: "旧书单原始购买",
+      file: "2025.bean",
+    };
+    const order = {
+      id: "stable",
+      source,
+      items: [],
+      receipts: [],
+      receipt_state: "received",
+      payment_state: "paid",
+    };
+    const pending = {
+      path: "/fulfillment/claim/preview",
+      claimKey: "stable",
+      body: { source_id: "source", items: [] },
+      uncertain: mode === "核对旧请求",
+      preview: {
+        request_id: "claim-request",
+        diffs: {},
+        items: [{ raw: '2025-01-02 * "书店" "旧书单"' }],
+      },
+    };
+    localStorage.setItem(key, JSON.stringify(pending));
+    let confirmed = false;
+    const fetch = vi.fn(async (path: string) => ({
+      ok: true,
+      json: async () => {
+        if (path.endsWith("/commit") || path.endsWith("/preview/cancel")) {
+          confirmed = true;
+          return { status: "done" };
+        }
+        if (path.endsWith("/fulfillment/orders"))
+          return confirmed ? [order] : [];
+        return [source];
+      },
+    }));
+    vi.stubGlobal("fetch", fetch);
+    render(
+      <OrderPage
+        journal={
+          { identity: "claim-history", accounts: [] } as unknown as Journal
+        }
+        onChanged={async () => {}}
+      />,
+    );
+    if (mode === "核对旧请求") {
+      fireEvent.click(screen.getByText("核对并结束原账务请求"));
+      fireEvent.click(screen.getByText("确认继续"));
+    } else {
+      fireEvent.click(screen.getByText("确认认领"));
+      fireEvent.click(await screen.findByRole("button", { name: "取消" }));
+      expect(fetch.mock.calls.some(([path]) => path.endsWith("/commit"))).toBe(
+        false,
+      );
+      await waitFor(() => expect(screen.getByText("确认认领")).toBeEnabled());
+      fireEvent.click(screen.getByText("确认认领"));
+      fireEvent.click(await screen.findByText("按这些日期入账"));
+    }
+    const open = await screen.findByText("查看这笔订单");
+    await waitFor(() => expect(open).toBeEnabled());
+    fireEvent.click(open);
+    await screen.findByText(/原购买：2025-01-02/);
+    expect(screen.getByLabelText("购买起始日期")).toHaveValue("");
+    expect(screen.getByLabelText("收货状态")).toHaveValue("all");
+    expect(
+      fetch.mock.calls.filter(([path]) => path.endsWith("/commit")),
+    ).toHaveLength(mode === "核对旧请求" ? 0 : 1);
+    expect(localStorage.getItem(key)).toBeNull();
+  },
+);
+
+it("完整取消后保留已取消订单的详情，解除管理后从空态可重新建单", async () => {
+  const source = {
+    id: "r",
+    mode: "paid",
+    date: "2026-10-25",
+    payee: "仓储店",
+    narration: "家庭纸品",
+    total: "24",
+    currency: "CNY",
+    file: "oct.bean",
+  };
+  const item = {
+    id: "paper",
+    name: "纸巾",
+    unit: "盒",
+    quantity: "4",
+    remaining: "4",
+    received: "0",
+    cancelled: "0",
+    product_id: null,
+  };
+  const row = {
+    id: "order-manage",
+    source,
+    items: [item],
+    receipts: [],
+    receipt_state: "pending",
+    payment_state: "paid",
+  };
+  let released = false;
+  const fetch = vi.fn(async (path: string, init?: RequestInit) => ({
+    ok: true,
+    json: async () => {
+      if (path.endsWith("/fulfillment/corrections")) {
+        const body = JSON.parse(String(init?.body));
+        if (body.action === "release") released = true;
+        else {
+          row.receipt_state = "cancelled";
+          item.remaining = "0";
+          item.cancelled = "4";
+        }
+        return { message: "更正已保存" };
+      }
+      return path.endsWith("/fulfillment/orders") && !released ? [row] : [];
+    },
+  }));
+  vi.stubGlobal("fetch", fetch);
+  const onCreateOrder = vi.fn();
+  render(
+    <OrderPage
+      journal={{ identity: "cancel-all", accounts: [] } as unknown as Journal}
+      onChanged={async () => {}}
+      onCreateOrder={onCreateOrder}
+    />,
+  );
+  fireEvent.click(await screen.findByText("仓储店 · 家庭纸品"));
+  fireEvent.change(screen.getByLabelText("商品"), {
+    target: { value: "paper" },
+  });
+  fireEvent.change(screen.getByLabelText("更正／核对依据"), {
+    target: { value: "整单缺货取消" },
+  });
+  fireEvent.click(screen.getByText("确认所选更正"));
+  fireEvent.click(screen.getByText("确认继续"));
+  const showCancelled = await screen.findByText("查看已取消订单");
+  expect(screen.getByText(/待收 0 · 取消 4/)).toBeInTheDocument();
+  fireEvent.click(showCancelled);
+  expect(screen.getByLabelText("收货状态")).toHaveValue("cancelled");
+  fireEvent.change(screen.getByLabelText("更正类型"), {
+    target: { value: "release" },
+  });
+  fireEvent.change(screen.getByLabelText("更正／核对依据"), {
+    target: { value: "取消后解除跟踪" },
+  });
+  fireEvent.click(screen.getByText("确认所选更正"));
+  fireEvent.click(screen.getByText("确认继续"));
+  await screen.findByText(/「仓储店 · 家庭纸品」已解除收货管理/);
+  await screen.findByText(/尚无收货订单/);
+  fireEvent.click(
+    within(screen.getByRole("region", { name: "订单列表" })).getByRole(
+      "button",
+      { name: "记购物订单" },
+    ),
+  );
+  expect(onCreateOrder).toHaveBeenCalledOnce();
 });

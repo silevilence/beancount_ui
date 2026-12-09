@@ -105,9 +105,9 @@ it("转账提交完整请求并把原文交给草稿", async () => {
     note: "备用金",
     date: "2026-09-30",
   });
-  expect(screen.getByText("日常消费")).toBeInTheDocument();
+  expect(container.querySelector(".result-head")).toHaveTextContent("转账");
 
-  fireEvent.click(screen.getByRole("button", { name: "将核对结果加入草稿" }));
+  fireEvent.click(screen.getByRole("button", { name: "将转账加入草稿" }));
   expect(onAdd).toHaveBeenCalledWith({ business: "ordinary", raw });
   await waitFor(() =>
     expect(container.querySelector(".result-card")).toBeNull(),
@@ -159,7 +159,6 @@ it("还款只允许负债作为对侧账户", () => {
   expect(screen.getAllByRole("option").map((o) => o.textContent)).toEqual([
     "Assets:Bank",
     "Assets:Cash",
-    "Liabilities:Card",
   ]);
   expect(screen.getByLabelText("手续费")).toHaveValue("0");
   fireEvent.blur(source);
@@ -202,6 +201,10 @@ it("余额断言列出账面、预期与负差额，切换业务后作废", asyn
   fireEvent.click(screen.getByRole("button", { name: "核对差额" }));
 
   const difference = await screen.findByText("-11.50 CNY");
+  expect(
+    screen.getByRole("button", { name: "将核对结果加入草稿" }),
+  ).toBeDisabled();
+  expect(screen.getByText(/这条断言无法通过校验/)).toBeVisible();
   expect(difference).toHaveClass("difference", "neg");
   expect(screen.getByText("88.50 CNY")).toBeInTheDocument();
   expect(container.querySelector(".result-head")).toHaveTextContent("余额断言");
@@ -270,7 +273,7 @@ it("草稿写入失败时保留结果", async () => {
   fireEvent.click(screen.getByRole("button", { name: "生成分录" }));
   await screen.findByText(/Assets:Cash 100\.00 CNY/);
 
-  fireEvent.click(screen.getByRole("button", { name: "将核对结果加入草稿" }));
+  fireEvent.click(screen.getByRole("button", { name: "将转账加入草稿" }));
   expect(onAdd).toHaveBeenCalledWith({ business: "ordinary", raw });
   expect(container.querySelector(".result-card")).not.toBeNull();
   expect(screen.getByText(/Assets:Cash 100\.00 CNY/)).toBeInTheDocument();
@@ -371,4 +374,44 @@ it("生成期间禁用全部字段", async () => {
   await waitFor(() =>
     expect(screen.getByLabelText("转入金额")).not.toBeDisabled(),
   );
+});
+
+it("余额核对只发送核对字段，不受上次转账的无效手续费影响", async () => {
+  const post = vi.fn(async (_path: string, _options?: RequestInit) =>
+    ok({
+      business: "balance",
+      raw: "2026-09-30 balance Assets:Bank 100 CNY",
+      difference: "0",
+      actual: "100",
+      expected: "100",
+    }),
+  );
+  vi.stubGlobal("fetch", post);
+  render(<Finance date="2026-09-30" accounts={accounts} onAdd={() => {}} />);
+  fireEvent.change(screen.getByLabelText("转入金额"), {
+    target: { value: "42.10" },
+  });
+  fireEvent.change(screen.getByLabelText("转入 / 还款账户"), {
+    target: { value: "Assets:Cash" },
+  });
+  fireEvent.change(screen.getByLabelText("手续费"), {
+    target: { value: "0..1" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "余额断言" }));
+  fillBalance();
+  fireEvent.click(screen.getByRole("button", { name: "核对差额" }));
+  expect(
+    await screen.findByRole("button", { name: "将核对结果加入草稿" }),
+  ).toBeEnabled();
+  const body = JSON.parse(String(post.mock.calls[0][1]?.body));
+  expect(body.kind).toBe("balance");
+  expect(body).not.toHaveProperty("fee");
+  expect(body).not.toHaveProperty("fee_account");
+  expect(body).not.toHaveProperty("target");
+  fireEvent.click(screen.getByRole("button", { name: "转账" }));
+  expect(screen.getByLabelText("手续费")).toHaveValue("0..1");
+  expect(screen.getByLabelText("转入金额")).toHaveValue("42.10");
+  expect(screen.getByLabelText("转入 / 还款账户")).toHaveValue("Assets:Cash");
+  fireEvent.click(screen.getByRole("button", { name: "余额断言" }));
+  expect(screen.getByLabelText("预期余额")).toHaveValue("100");
 });

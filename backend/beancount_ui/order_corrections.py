@@ -137,6 +137,15 @@ class OrderCorrections:
             }
             if previous_item is not None:
                 result["previous_item"] = previous_item
+                result["message"] = (
+                    f"商品已更正为「{replacement['name']}」，"
+                    f"购买数量 {replacement['quantity']} {replacement['unit']}。"
+                )
+            elif request.action == "cancel_remaining":
+                result["message"] = (
+                    f"已取消「{item['name']}」剩余 {item['remaining']} {item['unit']}；"
+                    "退款可在「单独付款 / 退款」处理。"
+                )
             with self.writer.database() as db:
                 if previous_item is not None:
                     for historical in current["receipts"]:

@@ -5,7 +5,9 @@ import hashlib
 import json
 import re
 from datetime import date
+from decimal import Decimal
 
+from beancount.core import data
 from pydantic import BaseModel, ConfigDict
 
 from .layout import BUSINESSES, Layout, default_layout, ensure_include, validate_roles
@@ -63,6 +65,22 @@ def configuration(writer):
         }
 
 
+def example_effects(template, kind):
+    from .writer import parse_single
+
+    entry = parse_single(template.sample(), kind)
+    if isinstance(entry, data.Balance):
+        return {"kind": "balance", "lines": [f"{entry.account} 核对为 {entry.amount}"]}
+    lines = []
+    for posting in entry.postings:
+        units = posting.units
+        if isinstance(getattr(units, "number", None), Decimal) and isinstance(units.currency, str):
+            lines.append(f"{posting.account} {units.number:+f} {units.currency}")
+        else:
+            lines.append(f"{posting.account} 数量由完整交易推算")
+    return {"kind": "transaction", "lines": lines}
+
+
 def preview_locked(writer, request):
     settings = writer.ledger.settings
     active, history, version = read_layout(settings)
@@ -98,9 +116,12 @@ def preview_locked(writer, request):
         raise LedgerError("新入口必须包含全部历史账本数据，不能隐藏历史记录")
     routes = []
     write_day = current_day()
-    for business in proposed.routes:
+    for business, route in proposed.routes.items():
         chain = proposed.chain(business, request.day, write_day)
-        routes.append({"business": business, "target": chain[-1], "chain": chain})
+        item = {"business": business, "target": chain[-1], "chain": chain}
+        if route.template:
+            item["example"] = example_effects(route.template, proposed.kind(business))
+        routes.append(item)
     # Validate generated includes on an isolated copy for the requested month and
     # a year boundary. No account/transaction data is synthesized or written.
     trial = dict(files)

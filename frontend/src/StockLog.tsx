@@ -19,13 +19,32 @@ const actions: Record<string, string> = {
 };
 export default function StockLog({
   product,
+  unit,
+  locations,
 }: {
+  unit?: string;
+  locations?: { id: number; name: string }[];
   product: { id: number; name: string };
 }) {
-  return <ProductLog key={product.id} product={product} />;
+  return (
+    <ProductLog
+      key={product.id}
+      product={product}
+      unit={unit}
+      locations={locations}
+    />
+  );
 }
 
-function ProductLog({ product }: { product: { id: number; name: string } }) {
+function ProductLog({
+  product,
+  unit,
+  locations,
+}: {
+  product: { id: number; name: string };
+  unit?: string;
+  locations?: { id: number; name: string }[];
+}) {
   const [cursors, setCursors] = useState<(number | null)[]>([null]);
   const before = cursors[cursors.length - 1];
   const params = new URLSearchParams();
@@ -35,6 +54,28 @@ function ProductLog({ product }: { product: { id: number; name: string } }) {
   const page = resource.data;
   const display = (value: unknown) =>
     value == null || value === "" ? "—" : String(value);
+  function locationLabel(id: unknown) {
+    return (
+      locations?.find((l) => String(l.id) === String(id))?.name ?? display(id)
+    );
+  }
+  function movement(row: Record<string, unknown>) {
+    const kind = String(row.transaction_type).replaceAll("_", "-");
+    if (!row.transaction_id || !["transfer-from", "transfer-to"].includes(kind))
+      return locationLabel(row.location_id);
+    const counterpart =
+      kind === "transfer-from" ? "transfer-to" : "transfer-from";
+    const peers =
+      page?.entries.filter(
+        (other) =>
+          other.transaction_id === row.transaction_id &&
+          other.stock_id === row.stock_id &&
+          String(other.transaction_type).replaceAll("_", "-") === counterpart,
+      ) ?? [];
+    if (peers.length !== 1) return locationLabel(row.location_id);
+    const pair = kind === "transfer-from" ? [row, peers[0]] : [peers[0], row];
+    return pair.map((r) => locationLabel(r.location_id)).join(" → ");
+  }
   return (
     <section className="panel stock-log" aria-label="服务端库存日志">
       <div className="stats-panel-head">
@@ -77,7 +118,14 @@ function ProductLog({ product }: { product: { id: number; name: string } }) {
             <table>
               <thead>
                 <tr>
-                  {["编号 / 时间", "动作", "数量", "状态", "详情"].map((s) => (
+                  {[
+                    "编号 / 时间",
+                    "动作",
+                    "数量",
+                    "库位 / 批次",
+                    "状态",
+                    "详情",
+                  ].map((s) => (
                     <th key={s}>{s}</th>
                   ))}
                 </tr>
@@ -93,15 +141,23 @@ function ProductLog({ product }: { product: { id: number; name: string } }) {
                       )}
                     </td>
                     <td>
-                      {actions[String(row.transaction_type)] ||
-                        display(row.transaction_type)}
+                      {actions[
+                        String(row.transaction_type).replaceAll("_", "-")
+                      ] || display(row.transaction_type)}
                     </td>
-                    <td>{display(row.amount)}</td>
+                    <td>
+                      {display(row.amount)} {unit}
+                    </td>
+                    <td>
+                      {movement(row)}
+                      <br />
+                      {display(row.stock_id)}
+                    </td>
                     <td>
                       {Number(row.undone) === 1
                         ? "已撤销"
                         : Number(row.undo_stock_id) > 0
-                          ? "撤销记录"
+                          ? "撤销记录 #" + row.undo_stock_id
                           : "已记录"}
                     </td>
                     <td>

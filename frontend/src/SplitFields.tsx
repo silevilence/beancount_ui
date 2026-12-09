@@ -54,11 +54,8 @@ export default function SplitFields({
   return (
     <section className="split-fields">
       <div className="work-head">
-        <h3>商品明细与折扣</h3>
-        <p>
-          88VIP
-          只填实付金额；展开明细时优惠填负项，合计必须等于实付，系统不会额外扣减。
-        </p>
+        <h3>拆分账单金额与折扣</h3>
+        <p>按科目分摊实付金额。优惠填负数，各项合计应等于实付。</p>
       </div>
       <button
         type="button"

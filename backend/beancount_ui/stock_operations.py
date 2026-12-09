@@ -71,7 +71,8 @@ class StockOperations:
 
     @staticmethod
     def document(row):
-        return json.loads(row["document"]) | {
+        doc = json.loads(row["document"])
+        return doc | {
             "status": row["status"],
             "evidence": json.loads(row["evidence"]),
             "error": row["error"],
@@ -176,6 +177,8 @@ class StockOperations:
             return self.get(identity)
 
     def _reconcile(self, op):
+        if op["status"] == "draft":
+            return op
         identity, instance = op["id"], op["instance_id"]
         evidence = {"response": op["evidence"].get("response"), "checked_at": time.time()}
         checks = int(op["evidence"].get("checks", 0)) + 1
@@ -428,6 +431,8 @@ class StockOperations:
             raise LedgerError("请确认原执行已停止并填写至少 10 字的核对依据")
         with self.operation_lock(identity), self.grocy.lock:
             op = self._reconcile(self.get(identity))
+            if op["status"] == "draft":
+                raise LedgerError("预览尚未发送，无需人工核对")
             if op["status"] in SETTLED_STATUSES:
                 return op
             audit = {"manual_resolution": True, "applied": applied, "reason": reason}

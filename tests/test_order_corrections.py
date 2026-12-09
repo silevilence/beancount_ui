@@ -27,8 +27,9 @@ def test_partial_cancel_void_and_return_note_never_change_finance(ledger):
         item_id=order["items"][0]["id"],
         reason="未发货取消剩余",
     )
-    service.apply(request)
-    service.apply(request)
+    result = service.apply(request)
+    assert "剩余 0.6" in result["message"]
+    assert service.apply(request) == result
     assert orders.list()[0]["items"][0]["cancelled"] == "0.6"
     assert orders.list()[0]["items"][0]["remaining"] == "0.0"
     service.apply(
@@ -70,7 +71,7 @@ def test_changed_item_invalidates_previous_receipt_preview(ledger):
     item = order["items"][0]
     replacement = {k: v for k, v in item.items() if k not in ("received", "remaining", "cancelled")}
     replacement["name"] = "更正的商品"
-    OrderCorrections(writer).apply(
+    saved = OrderCorrections(writer).apply(
         CorrectionInput(
             request_id=uuid4(),
             order_id=order["id"],
@@ -79,6 +80,10 @@ def test_changed_item_invalidates_previous_receipt_preview(ledger):
             replacement=replacement,
             reason="商品描述更正",
         )
+    )
+    assert (
+        saved["message"]
+        == f"商品已更正为「更正的商品」，购买数量 {item['quantity']} {item['unit']}。"
     )
     with pytest.raises(ValueError, match="已更正"):
         ReceiptFlow(writer).commit(p["request_id"])

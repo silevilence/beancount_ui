@@ -11,6 +11,7 @@ export interface SyncChange {
 
 export interface SyncStatus {
   repository?: boolean;
+  directory_empty?: boolean;
   connected: boolean;
   enabled: boolean;
   remote?: string;

@@ -315,3 +315,16 @@ it("文本候选 Tab 采纳当前项且保持焦点，关闭、无匹配和 Shif
   expect(fireEvent.keyDown(input, { key: "Tab" })).toBe(true);
   expect(input).toHaveValue("新摘要");
 });
+
+it.each([false, true])(
+  "Esc 后 Tab 可按原生顺序离开编辑器：反向 %s",
+  (shiftKey) => {
+    render(<Harness initial="  " />);
+    const input = screen.getByLabelText("原文") as HTMLTextAreaElement;
+    input.focus();
+    input.setSelectionRange(0, 0);
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(fireEvent.keyDown(input, { key: "Tab", shiftKey })).toBe(true);
+    expect(input).toHaveValue("  ");
+  },
+);

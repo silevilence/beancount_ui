@@ -20,7 +20,7 @@ import { useEffect, useRef, useState } from "react";
 import { api, ApiError, type Journal, type Transaction } from "./api";
 import Diff from "./Diff";
 import type { EntryFields } from "./Editor";
-import Finance from "./Finance";
+import Finance, { type FinanceForm } from "./Finance";
 import IncomeDays, {
   type IncomeRange,
   type IncomeAccounts,
@@ -45,6 +45,7 @@ import { useToday } from "./useToday";
 import { confirmEntryDates } from "./confirmEntryDates";
 
 export interface DraftItem {
+  accountOperation?: string;
   business: string;
   entry?: EntryFields;
   posting_entry?: PostingEntry;
@@ -73,8 +74,12 @@ interface Preview {
 }
 
 interface Draft {
+  financeForm?: FinanceForm;
+  recalling?: string;
   purchaseItems?: PurchaseItem[];
   incomeAccounts?: IncomeAccounts;
+  incomeValues?: Record<string, string>;
+  incomeRange?: IncomeRange;
   task?: TaskId;
   business?: string;
   orderMode?: string;
@@ -144,7 +149,7 @@ function taskOf(item: DraftItem): TaskId {
   if (item.values) return "daily";
   if (item.order) return "orders";
   if (item.business === "yuebao") return "income";
-  if (item.business === "balance") return "transfer";
+  if (item.accountOperation || item.business === "balance") return "transfer";
   return item.raw || item.posting_entry ? "advanced" : "daily";
 }
 
@@ -163,7 +168,17 @@ function titleOf(item: DraftItem, config?: BusinessConfig): string {
     return item.order.purchase
       ? item.order.purchase.payee || item.order.purchase.narration || "一笔购物"
       : `订单${orderKindLabel(item.order.kind)}`;
-  return (item.raw || "").split("\n")[0].slice(0, 32) || "高级分录";
+  const date = item.raw?.match(/^\d{4}-\d{2}-\d{2}/m)?.[0];
+  const accounts = [
+    ...new Set(
+      item.raw?.match(
+        /(?:Assets|Liabilities|Expenses|Income|Equity)(?::[^\s"{}]+)+/gu,
+      ) ?? [],
+    ),
+  ];
+  return [date, accountOperationLabel(item), ...accounts.slice(0, 2)]
+    .filter(Boolean)
+    .join(" · ");
 }
 
 function amountOf(item: DraftItem): string {
@@ -176,10 +191,16 @@ function currencyOf(item: DraftItem): string {
   return item.entry?.currency || item.order?.purchase?.currency || "";
 }
 
+function accountOperationLabel(item: DraftItem): string {
+  if (item.accountOperation === "repayment") return "信用账户还款";
+  if (item.accountOperation === "transfer") return "转账";
+  return businessLabel(item.business);
+}
+
 function labelOf(item: DraftItem): string {
   if (item.order) return orderKindLabel(item.order.kind);
   return item.raw
-    ? `${businessLabel(item.business)} · 原文`
+    ? `${accountOperationLabel(item)} · 原文`
     : businessLabel(item.business);
 }
 
@@ -187,12 +208,14 @@ export default function BatchEditor({
   journal,
   onClose,
   onOpenOrders,
+  initialTask,
   onSaved,
   onEdit,
 }: {
   journal: Journal;
   onClose: () => void;
   onOpenOrders?: () => void;
+  initialTask?: "income";
   onSaved: () => Promise<void>;
   onEdit?: (row: Transaction) => void;
 }) {
@@ -215,6 +238,8 @@ export default function BatchEditor({
       if (
         !value.pending &&
         !value.items.length &&
+        !value.financeForm?.amount &&
+        !value.financeForm?.otherMode?.amount &&
         !value.form.amount &&
         !value.form.payee &&
         !value.form.narration &&
@@ -245,11 +270,17 @@ export default function BatchEditor({
     !!draft.templateVersion &&
     !!businessConfig &&
     draft.templateVersion !== businessConfig.version;
-  const [task, setTask] = useState<TaskId>(initial.value.task || "daily");
+  const [task, setTask] = useState<TaskId>(
+    initialTask || initial.value.task || "daily",
+  );
   // 订单结算发生在处理当天，与日常补记及原订单日期独立。
   const [selectedOrderDate, setSelectedOrderDate] = useState<string>();
   const orderDate = selectedOrderDate ?? today;
-  const [incomeRange, setIncomeRange] = useState<IncomeRange>();
+  const [incomeRange, setIncomeRange] = useState<IncomeRange | undefined>(
+    Object.keys(initial.value.incomeValues ?? {}).length
+      ? initial.value.incomeRange
+      : undefined,
+  );
   const activeDate =
     task === "orders"
       ? orderDate
@@ -331,6 +362,7 @@ export default function BatchEditor({
     }
     update({
       ...next,
+      recalling: undefined,
       items: [
         ...next.items,
         {
@@ -399,7 +431,7 @@ export default function BatchEditor({
       const pending = draft.pending || {
         request_id: requestId(),
         revision: view.revision,
-        items: draft.items,
+        items: draft.items.map(({ accountOperation, ...item }) => item),
       };
       persist({ ...draft, pending });
       const result = await api<Preview>("/batch/preview", {
@@ -413,7 +445,14 @@ export default function BatchEditor({
       });
       persist({ ...draft, pending: { ...pending, preview: result } });
     } catch (e) {
-      setError(String(e));
+      if (
+        e instanceof ApiError &&
+        e.status >= 400 &&
+        e.status < 500 &&
+        !draft.pending?.uncertain
+      )
+        update({ ...draft, pending: undefined });
+      setError(e instanceof Error ? e.message : String(e));
     } finally {
       running.current = false;
       setBusy(false);
@@ -442,6 +481,7 @@ export default function BatchEditor({
       persist({
         ...draft,
         pending: undefined,
+        recalling: undefined,
         items: [],
         form: {
           ...draft.form,
@@ -477,7 +517,7 @@ export default function BatchEditor({
     }
   }
   function applyTemplate(template: Template) {
-    update({
+    const applied = update({
       ...draft,
       task: "daily",
       business: template.business,
@@ -497,12 +537,26 @@ export default function BatchEditor({
         splits: [],
       },
     });
+    if (applied) setTask("daily");
   }
   function recall(index: number) {
     const item = draft.items[index];
-    update({
+    const dailyBalance =
+      item.business !== "balance" &&
+      businessKind(
+        item.business,
+        businessConfig?.layout.routes[item.business],
+      ) === "balance";
+    const nextTask =
+      item.entry || dailyBalance
+        ? "daily"
+        : item.raw || item.posting_entry
+          ? "advanced"
+          : taskOf(item);
+    const recalled = update({
       ...draft,
-      task: taskOf(item),
+      task: nextTask,
+      recalling: `第 ${index + 1} 笔 · ${titleOf(item, businessConfig)}`,
       business: item.business,
       advanced: !!item.raw || !!item.posting_entry,
       advancedRaw: item.raw,
@@ -526,7 +580,9 @@ export default function BatchEditor({
       templateVersion: item.layout_version,
       items: draft.items.filter((_, position) => position !== index),
     });
+    if (recalled) setTask(nextTask);
   }
+  const failedIndex = Number(error.match(/第\s*(\d+)\s*笔/)?.[1] ?? 0) - 1;
   const locked = busy || !!draft.pending || !!initial.error;
   const last = draft.items.at(-1);
   const businessChoices = [
@@ -897,7 +953,14 @@ export default function BatchEditor({
             <Chip tone={draft.items.length ? "warn" : "muted"}>
               待入账 {draft.items.length} 笔
             </Chip>
-            {draft.pending && <Chip tone="warn">已预览待确认</Chip>}
+            {draft.pending && !draft.pending.preview && !busy && (
+              <Chip tone="warn">预览结果待核对</Chip>
+            )}
+            {draft.pending?.preview && (
+              <Chip tone="warn">
+                {draft.pending.uncertain ? "保存结果待核对" : "已预览待确认"}
+              </Chip>
+            )}
           </div>
           <button className="ghost small" onClick={onClose} disabled={busy}>
             关闭补记
@@ -908,8 +971,26 @@ export default function BatchEditor({
         草稿自动保存在本机浏览器，按账本隔离，不计入余额也不参与 Git
         备份；全部条目通过校验后才整批写入。
       </p>
-      {error && <Notice tone="error">{error}</Notice>}
+      {error && (
+        <Notice tone="error">
+          {error}
+          {failedIndex >= 0 &&
+            draft.items[failedIndex] &&
+            !locked &&
+            !draft.items[failedIndex].order && (
+              <button
+                className="ghost small"
+                onClick={() => recall(failedIndex)}
+              >
+                修改第 {failedIndex + 1} 笔
+              </button>
+            )}
+        </Notice>
+      )}
       {message && <Notice>{message}</Notice>}
+      {draft.recalling && (
+        <Notice>正在修改{draft.recalling}，完成后请重新加入草稿。</Notice>
+      )}
       <div className="batch-grid">
         <nav className="task-rail" aria-label="作业类型">
           {TASKS.map((item) => (
@@ -1011,9 +1092,23 @@ export default function BatchEditor({
             <fieldset disabled={locked}>
               <Finance
                 date={draft.form.date}
+                onDateChange={(date) => change("date", date)}
+                savedForm={draft.financeForm}
+                onFormChange={(financeForm) =>
+                  update({ ...draft, financeForm })
+                }
                 accounts={accounts}
                 onAdd={(item) =>
-                  update({ ...draft, items: [...draft.items, item] })
+                  update({
+                    ...draft,
+                    items: [
+                      ...draft.items,
+                      {
+                        ...item,
+                        accountOperation: draft.financeForm?.kind || "transfer",
+                      },
+                    ],
+                  })
                 }
               />
             </fieldset>
@@ -1024,14 +1119,25 @@ export default function BatchEditor({
                 date={today}
                 range={incomeRange}
                 onRangeChange={setIncomeRange}
+                savedValues={draft.incomeValues}
+                onValuesChange={(incomeValues, range) =>
+                  update({ ...draft, incomeValues, incomeRange: range })
+                }
                 selectedAccounts={draft.incomeAccounts}
                 onAccountsChange={(incomeAccounts) =>
                   update({ ...draft, incomeAccounts })
                 }
                 accounts={accounts}
-                onAdd={(items) =>
-                  update({ ...draft, items: [...draft.items, ...items] })
-                }
+                onAdd={(items) => {
+                  const incomeValues = { ...draft.incomeValues };
+                  for (const item of items)
+                    if (item.entry) delete incomeValues[item.entry.date];
+                  return update({
+                    ...draft,
+                    items: [...draft.items, ...items],
+                    incomeValues,
+                  });
+                }}
                 onEdit={onEdit}
               />
             </fieldset>
@@ -1079,6 +1185,7 @@ export default function BatchEditor({
           )}
           {task === "templates" && (
             <fieldset disabled={locked}>
+              {quickFill}
               <Templates
                 journal={journal}
                 fields={draft.form}

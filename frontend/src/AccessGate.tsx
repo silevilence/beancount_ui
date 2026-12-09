@@ -56,7 +56,11 @@ export default function AccessGate({ children }: { children: ReactNode }) {
       setAccessToken("");
       if (e instanceof ApiError && e.status === 401) {
         clearCredentials();
-        setError(automatic ? "自动登录失败，请重新输入口令" : reasonOf(e));
+        setError(
+          automatic
+            ? "自动登录失败，请重新输入口令"
+            : "口令错误，请重新粘贴个人访问口令。",
+        );
       } else {
         retryToken.current = candidate;
         setCanRetry(true);
@@ -162,7 +166,9 @@ export default function AccessGate({ children }: { children: ReactNode }) {
               </button>
             )}
             <p className="muted small">
-              口令由服务端配置，不是 GitHub
+              默认容器的口令在部署目录的 access-token
+              文件中，请复制完整的一行。其他部署方式请向维护者获取个人访问口令。它不是
+              GitHub
               令牌；登录后在当前标签页会话中保存，刷新自动恢复，退出即清除。请通过受控私网或加密
               VPN 访问。
             </p>

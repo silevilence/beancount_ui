@@ -176,6 +176,10 @@ def create_app(settings: Settings | None = None, access: Access | None = None):
     def manual_stock_preview(request: StockAction):
         return ManualStock(get_writer()).preview(request)
 
+    @app.post("/api/grocy/manual/cancel")
+    def manual_stock_cancel(request: CommitInput):
+        return ManualStock(get_writer()).cancel(str(request.request_id))
+
     @app.post("/api/grocy/manual/commit")
     def manual_stock_commit(request: CommitInput):
         return ManualStock(get_writer()).commit(str(request.request_id))

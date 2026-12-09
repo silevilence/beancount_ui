@@ -336,3 +336,23 @@ it("keeps template actions locked while restoring an unconfirmed save", async ()
   expect(screen.getByText("保存为快速模板")).toBeDisabled();
   expect(screen.getByText("应用模板")).toBeDisabled();
 });
+
+it("个人模板禁止空名、重名和保存原文，原有个人模板仍可用", async () => {
+  setup();
+  seed();
+  render(<Editor {...props} operation="create" />);
+  await screen.findByLabelText("快速填充模板");
+  const save = () => fireEvent.click(screen.getByText("保存为快速模板"));
+  save();
+  expect(screen.getByRole("alert")).toHaveTextContent("请填写模板名称");
+  change("快速模板名称", "六行购物");
+  save();
+  expect(screen.getByRole("alert")).toHaveTextContent("同名模板已存在");
+  fireEvent.click(screen.getByLabelText("原文高级编辑"));
+  change("快速模板名称", "原文示例");
+  save();
+  expect(screen.getByRole("alert")).toHaveTextContent("原文模式不保存");
+  expect(
+    JSON.parse(localStorage.getItem(quickFillKey(journal.identity))!),
+  ).toHaveLength(2);
+});

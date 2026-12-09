@@ -1,5 +1,5 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import Journal from "./Journal";
 import type { Journal as JournalView, Transaction } from "./api";
 
@@ -91,4 +91,48 @@ it("关联缺失时显示编号，不将普通流水当作订单", () => {
   view.unmount();
   show({ ...settlement, related_order: undefined, metadata: {} });
   expect(screen.queryByRole("status")).not.toBeInTheDocument();
+});
+
+it("剪贴板拒绝后说明手工恢复办法，能选中整段原文", async () => {
+  const previous = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+  Object.defineProperty(navigator, "clipboard", {
+    configurable: true,
+    value: { writeText: vi.fn().mockRejectedValue(new Error("denied")) },
+  });
+  try {
+    show(settlement);
+    fireEvent.click(screen.getByText("复制原文"));
+    expect(await screen.findByRole("alert")).toHaveTextContent("复制失败");
+    fireEvent.click(screen.getByText("选中原文"));
+    expect(window.getSelection()?.toString()).toBe(settlement.raw);
+  } finally {
+    if (previous) Object.defineProperty(navigator, "clipboard", previous);
+    else Reflect.deleteProperty(navigator, "clipboard");
+  }
+});
+
+it("买入证券显示付出的货币，期初导入显示转入而不误称转出", () => {
+  const buy = show({
+    ...settlement,
+    related_order: undefined,
+    postings: [
+      { account: "Assets:Shares", amount: "1", currency: "HOOL", note: "" },
+      { account: "Assets:Bank", amount: "-10", currency: "USD", note: "" },
+    ],
+  });
+  expect(buy.container.querySelector(".entry-figure")).toHaveTextContent(
+    "转出10.00 USD",
+  );
+  buy.unmount();
+  const opening = show({
+    ...settlement,
+    related_order: undefined,
+    postings: [
+      { account: "Assets:Bank", amount: "1000", currency: "CNY", note: "" },
+      { account: "Equity:Opening", amount: "-1000", currency: "CNY", note: "" },
+    ],
+  });
+  expect(opening.container.querySelector(".entry-figure")).toHaveTextContent(
+    "转入1,000.00 CNY",
+  );
 });

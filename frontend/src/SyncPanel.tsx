@@ -15,17 +15,17 @@ export default function SyncPanel({
   onOpen: (auto?: boolean) => void;
 }) {
   const { status, error } = useSyncSnapshot();
-  const tone = syncTone(status);
+  const tone = error ? "warn" : syncTone(status);
   const connected = !!status?.connected;
   return (
     <section className="panel card sync-card" aria-label="账本备份">
       <div className="panel-head">
         <h2>GitHub 备份</h2>
-        <span className="panel-meta">{status?.branch ?? "master-1"}</span>
+        {status && <span className="panel-meta">{status.branch}</span>}
       </div>
       <p className={`sync-line ${tone}`}>
         <span className="dot" />
-        <strong>{syncLabel(status)}</strong>
+        <strong>{error ? "备份状态未知" : syncLabel(status)}</strong>
         <small>{syncDetail(status)}</small>
       </p>
       {error && (
@@ -66,10 +66,12 @@ export default function SyncPanel({
           ]}
         />
       ) : (
-        <p className="muted small">
-          尚未接入远端仓库；接入只预览 include
-          与既有变更，不会覆盖或重新克隆本地文件。
-        </p>
+        status && (
+          <p className="muted small">
+            尚未接入远端仓库；接入只预览 include
+            与既有变更，不会覆盖或重新克隆本地文件。
+          </p>
+        )
       )}
       {!connected && status?.error && (
         <p className="muted small">服务端提示：{status.error}</p>
@@ -78,7 +80,9 @@ export default function SyncPanel({
         {connected ? (
           <button onClick={() => onOpen(true)}>立即同步</button>
         ) : (
-          <button onClick={() => onOpen(false)}>接入 GitHub 仓库</button>
+          status && (
+            <button onClick={() => onOpen(false)}>接入 GitHub 仓库</button>
+          )
         )}
         <button className="ghost" onClick={() => onOpen(false)}>
           备份中心

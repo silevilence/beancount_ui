@@ -281,11 +281,13 @@ function Details({
   report,
   selected,
   onClose,
+  onDay,
   onRefresh,
 }: {
   report: Report;
   selected: DetailSelection;
   onClose: () => void;
+  onDay?: (date: string) => void;
   onRefresh: () => void;
 }) {
   const params = new URLSearchParams({
@@ -362,6 +364,11 @@ function Details({
         <article className="stats-transaction" key={row.id}>
           <div className="stats-transaction-title">
             <time>{row.date}</time>
+            {onDay && (
+              <button className="ghost small" onClick={() => onDay(row.date)}>
+                去当天流水
+              </button>
+            )}
             <strong>{row.payee || "未填写商户"}</strong>
             <span>{row.narration}</span>
           </div>
@@ -390,31 +397,56 @@ function Details({
   );
 }
 
-export default function Statistics({ revision = "" }: { revision?: string }) {
-  const [mode, setMode] = useState("charts");
+interface StatisticsProps {
+  revision?: string;
+  onDay?: (date: string) => void;
+  crossDay?: boolean;
+}
+export default function Statistics({
+  revision = "",
+  onDay,
+  crossDay,
+}: StatisticsProps) {
+  const [mode, setMode] = useState(crossDay ? "query" : "charts");
+  const [visitedQuery, setVisitedQuery] = useState(!!crossDay);
+
   return (
     <div>
       <Segmented
         label="统计模式"
         value={mode}
-        onChange={setMode}
+        onChange={(value) => {
+          setMode(value);
+          if (value === "query") setVisitedQuery(true);
+        }}
         options={[
           { value: "charts", label: "统计图表" },
           { value: "query", label: "高级查询" },
         ]}
       />
-      {mode === "query" ? (
-        <Suspense fallback={<p role="status">正在加载查询编辑器…</p>}>
-          <AdvancedQuery revision={revision} />
-        </Suspense>
-      ) : (
-        <StatisticsCharts revision={revision} />
+      {visitedQuery && (
+        <div hidden={mode !== "query"}>
+          <Suspense fallback={<p role="status">正在加载查询编辑器…</p>}>
+            <AdvancedQuery revision={revision} crossDay={crossDay} />
+          </Suspense>
+        </div>
       )}
+      <div hidden={mode !== "charts"}>
+        <StatisticsCharts
+          revision={revision}
+          onDay={onDay}
+          active={mode === "charts"}
+        />
+      </div>
     </div>
   );
 }
 
-function StatisticsCharts({ revision }: { revision: string }) {
+function StatisticsCharts({
+  revision = "",
+  onDay,
+  active,
+}: StatisticsProps & { active: boolean }) {
   const today = useToday();
   const [preset, setPreset] = useState<Preset>("month");
   const [custom, setCustom] = useState(() => presetRange("month", today));
@@ -436,7 +468,7 @@ function StatisticsCharts({ revision }: { revision: string }) {
   const params = new URLSearchParams({ ...range, grain, currency, ...filters });
   const key = params.toString();
   const resource = useReportResource<Report>(
-    invalid ? null : `/statistics?${key}`,
+    invalid || !active ? null : `/statistics?${key}`,
     revision,
     true,
   );
@@ -614,10 +646,11 @@ function StatisticsCharts({ revision }: { revision: string }) {
             清除文字筛选
           </button>
         </form>
-        <p className="muted">
+        <details className="muted">
+          <summary>匹配方式说明</summary>
           留空匹配全部；商家与摘要同时填写时须同时匹配，忽略大小写。通配符匹配整个字段：*
           表示任意文字，? 表示一个字符；正则匹配字段中的片段。
-        </p>
+        </details>
       </section>
       {invalid && (
         <Notice tone="error">
@@ -691,6 +724,7 @@ function StatisticsCharts({ revision }: { revision: string }) {
           />
           {selected && (
             <Details
+              onDay={onDay}
               key={`${key}:${selected.start}:${selected.end}:${selected.account || ""}`}
               report={report}
               selected={selected}

@@ -169,13 +169,13 @@ it("完成本批后旧核对结果不覆盖新批次，库存页可查看原操�
   expect(screen.queryByLabelText("批量收货草稿")).toBeNull();
   view.rerender(<ReceiptBatch {...p} drafts={[draft]} />);
   fireEvent.click(screen.getByText("批量预览收货与入库"));
-  await screen.findByText("确认整批记账与入库");
+  await screen.findByText("确认整批收货并入库");
   const key = "beancount-ui.receipt-batch.late";
   const nextBatch = localStorage.getItem(key);
   await act(async () => check.resolve());
   expect(localStorage.getItem(key)).toBe(nextBatch);
   expect(screen.queryByText("完成本批")).toBeNull();
-  expect(screen.getByText("确认整批记账与入库")).toBeInTheDocument();
+  expect(screen.getByText("确认整批收货并入库")).toBeInTheDocument();
   view.unmount();
   render(<Inventory />);
   fireEvent.click(await screen.findByRole("button", { name: "大米" }));
@@ -260,7 +260,7 @@ it("提交响应丢失后刷新仍恢复原批次，不另建预览，入库位�
   const view = render(<ReceiptBatch {...p} />);
   fireEvent.click(screen.getByText("批量预览收货与入库"));
   await screen.findByText(/位置：厨房/);
-  fireEvent.click(screen.getByText("确认整批记账与入库"));
+  fireEvent.click(screen.getByText("确认整批收货并入库"));
   await screen.findByText("网络中断");
   view.unmount();
   render(<ReceiptBatch {...p} />);
@@ -308,7 +308,7 @@ it("批量预览可返回编辑，提交不确定时取消被拒绝仍保留原�
   await screen.findByText("批量预览收货与入库");
   expect(localStorage.getItem("beancount-ui.receipt-batch.cancel")).toBeNull();
   fireEvent.click(screen.getByText("批量预览收货与入库"));
-  fireEvent.click(await screen.findByText("确认整批记账与入库"));
+  fireEvent.click(await screen.findByText("确认整批收货并入库"));
   await screen.findByText("恢复原批次");
   rejectCancel = true;
   fireEvent.click(screen.getByText("核对并返回编辑"));
@@ -337,7 +337,7 @@ it("整批收货的非今日账单先在页面内确认，取消保留预览，�
   render(<ReceiptBatch {...p} />);
   fireEvent.click(screen.getByText("批量预览收货与入库"));
   const save = await screen.findByRole("button", {
-    name: "确认整批记账与入库",
+    name: "确认整批收货、记账并入库",
   });
   const before = localStorage.getItem("beancount-ui.receipt-batch.dates");
   fireEvent.click(save);
@@ -358,4 +358,91 @@ it("整批收货的非今日账单先在页面内确认，取消保留预览，�
     fetch.mock.calls.filter(([path]) => path.endsWith("/commit")),
   ).toHaveLength(1);
   expect(window.confirm).not.toHaveBeenCalled();
+});
+
+it("整批预览被拒时保留两单，直接回到有错订单编辑，不写入或删除其他草稿", async () => {
+  const p = props("invalid-quantity");
+  const other = {
+    ...draft,
+    order: {
+      ...draft.order,
+      id: "second",
+      source: { ...draft.order.source, narration: "洗衣液" },
+    },
+    body: { ...draft.body, order_id: "second" },
+  };
+  const fetch = vi.fn(async () => ({
+    ok: false,
+    status: 409,
+    json: async () => ({ detail: "第 2 单 商店 洗衣液：超过剩余 1 瓶" }),
+  }));
+  vi.stubGlobal("fetch", fetch);
+  render(<ReceiptBatch {...p} drafts={[draft, other]} />);
+  fireEvent.click(screen.getByText("批量预览收货与入库"));
+  await screen.findByText(/第 2 单 商店 洗衣液/);
+  expect(screen.getByText("商店 · 米")).toBeInTheDocument();
+  expect(screen.getByText("商店 · 洗衣液")).toBeInTheDocument();
+  expect(screen.getAllByText("移出本批")[0]).toBeDisabled();
+  fireEvent.click(screen.getAllByText("编辑该单")[1]);
+  expect(p.onEdit).toHaveBeenCalledWith("second");
+  expect(p.onDraftsChange).not.toHaveBeenCalled();
+  expect(
+    localStorage.getItem("beancount-ui.receipt-batch.invalid-quantity"),
+  ).toBeNull();
+  expect(fetch).toHaveBeenCalledTimes(1);
+});
+
+it("恢复部分完成批次时逐单区分已保存账单、实收和等待入库", async () => {
+  const p = props("partial-report");
+  const financial = { items: [], diffs: {} };
+  const old = {
+    ...result.receipts[0],
+    request_id: "saved",
+    financial,
+    settlement_status: "done",
+    settlement_summary: {
+      amount: "24",
+      currency: "CNY",
+      account: "Assets:Cash",
+      unpaid_after: "32",
+    },
+    receipt_saved: true,
+  };
+  const waiting = {
+    ...result.receipts[0],
+    request_id: "held",
+    narration: "茶",
+    financial: null,
+    receipt_saved: false,
+    error: "请核实该笔远端记录",
+  };
+  localStorage.setItem(
+    "beancount-ui.receipt-batch.partial-report",
+    JSON.stringify({
+      body: { request_id: "old", receipts: [draft.body, draft.body] },
+      uncertain: true,
+      preview: {
+        ...result,
+        request_id: "old",
+        status: "needs_review",
+        receipts: [old, waiting],
+      },
+    }),
+  );
+  render(<ReceiptBatch {...p} />);
+  expect(screen.getByText("商店 · 米").closest("article")).toHaveTextContent(
+    "账单已保存 · 收货已保存",
+  );
+  expect(
+    screen.getByText(/本次结算 24 CNY/).closest("article"),
+  ).toHaveTextContent("本次结算后待付 32 CNY");
+  expect(
+    screen.getByText("商店 · 茶").closest("article"),
+  ).not.toHaveTextContent("付款账户");
+  expect(screen.getByText("商店 · 茶").closest("article")).toHaveTextContent(
+    /不新增账务 · 等待确认收货 · 等待入库/,
+  );
+  expect(screen.getByText("恢复原批次")).toBeEnabled();
+  expect(screen.queryByText("移出本批")).toBeNull();
+  expect(screen.queryByText("完成本批")).toBeNull();
 });

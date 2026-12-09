@@ -404,3 +404,48 @@ it("未选账户或未填有效金额时提交按钮禁用", async () => {
   expect(submit).toBeDisabled();
   expect(screen.getAllByText("待填写有效金额")).toHaveLength(1);
 });
+
+it("多日混填时逐日标错并保留两行，改正后两笔一起入托盘", async () => {
+  stub(payload(false));
+  const onAdd = vi.fn();
+  render(<IncomeDays date="2026-09-30" accounts={accounts} onAdd={onAdd} />);
+  const good = await screen.findByLabelText("实际收益 2026-09-24");
+  const bad = screen.getByLabelText("实际收益 2026-09-25");
+  fireEvent.change(good, { target: { value: "0.33" } });
+  fireEvent.change(bad, { target: { value: "0..6" } });
+  const add = screen.getByRole("button", { name: "将已填收益加入草稿" });
+  expect(add).toBeDisabled();
+  expect(bad).toHaveAttribute("aria-invalid", "true");
+  expect(screen.getByRole("alert")).toHaveTextContent("2026-09-25");
+  fireEvent.click(add);
+  fireEvent.submit(add.closest("form")!);
+  expect(onAdd).not.toHaveBeenCalled();
+  expect(good).toHaveValue("0.33");
+  expect(bad).toHaveValue("0..6");
+  fireEvent.change(bad, { target: { value: "0.6" } });
+  fireEvent.click(add);
+  expect(
+    onAdd.mock.calls[0][0].map((item: DraftItem) => item.entry?.amount),
+  ).toEqual(["0.33", "0.6"]);
+});
+
+it("已在其他处入账的日期显示自己尚未加入的原金额，可单独清除", async () => {
+  stub(payload(true));
+  const change = vi.fn();
+  render(
+    <IncomeDays
+      date="2026-09-30"
+      accounts={accounts}
+      savedValues={{ "2026-09-28": "1.23", "2026-09-10": "0.50" }}
+      onValuesChange={change}
+      onAdd={() => {}}
+    />,
+  );
+  expect(await screen.findByText(/先前填写的 1.23 仍保留/)).toBeVisible();
+  expect(screen.getByText(/区间外还有 1 天/)).toHaveTextContent("2026-09-10");
+  fireEvent.click(screen.getByRole("button", { name: "清除这天未加入的金额" }));
+  expect(change).toHaveBeenCalledWith(
+    { "2026-09-10": "0.50" },
+    { start: "2026-09-24", end: "2026-09-30" },
+  );
+});

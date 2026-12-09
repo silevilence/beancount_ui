@@ -13,15 +13,20 @@ it("修改默认位置与保质期、取消、清除凭据和测试连接", asyn
   const fetch = vi.fn(async (path: string, init?: RequestInit) => ({
     ok: true,
     json: async () =>
-      path.endsWith("check")
-        ? { version: "4.7.1", write_permission: "未执行写入" }
-        : init
-          ? { ...config, ...JSON.parse(String(init.body)) }
-          : config,
+      path.endsWith("/receipt/options")
+        ? { locations: [{ id: 2, name: "厨房" }] }
+        : path.endsWith("check")
+          ? { version: "4.7.1", write_permission: "未执行写入" }
+          : init
+            ? { ...config, ...JSON.parse(String(init.body)) }
+            : config,
   }));
   vi.stubGlobal("fetch", fetch);
   render(<GrocySettings />);
   const url = await screen.findByLabelText("Grocy 实例地址");
+  expect(
+    await screen.findByRole("option", { name: "厨房 · #2" }),
+  ).toBeInTheDocument();
   fireEvent.change(url, { target: { value: "http://other" } });
   fireEvent.change(screen.getByLabelText(/默认入库位置/), {
     target: { value: "2" },
@@ -47,7 +52,10 @@ it("修改默认位置与保质期、取消、清除凭据和测试连接", asyn
   expect(screen.getByLabelText("启用库存联动")).not.toBeChecked();
   fireEvent.click(screen.getByText("保存 Grocy 设置"));
   await screen.findByText("Grocy 设置已保存");
-  expect(JSON.parse(String(fetch.mock.calls[1]?.[1]?.body))).toMatchObject({
+  const save = fetch.mock.calls.find(
+    ([path, init]) => path.endsWith("/grocy/config") && init?.method === "POST",
+  );
+  expect(JSON.parse(String(save?.[1]?.body))).toMatchObject({
     clear_key: true,
     api_key: null,
     enabled: false,
@@ -56,16 +64,22 @@ it("修改默认位置与保质期、取消、清除凭据和测试连接", asyn
   expect(await screen.findByText(/Grocy 4.7.1/)).toBeInTheDocument();
 });
 it("读取失败有说明", async () => {
+  let failed = true;
   vi.stubGlobal(
     "fetch",
     vi.fn(async () => ({
-      ok: false,
+      ok: !failed,
       status: 500,
-      json: async () => ({ detail: "配置读取失败" }),
+      json: async () => (failed ? { detail: "配置读取失败" } : config),
     })),
   );
   render(<GrocySettings />);
   expect(await screen.findByText("配置读取失败")).toBeInTheDocument();
+  failed = false;
+  fireEvent.click(screen.getByRole("button", { name: "重试读取配置" }));
+  expect(await screen.findByLabelText("Grocy 实例地址")).toHaveValue(
+    "http://grocy",
+  );
 });
 it("保存失败保留未提交的 Key 供修正", async () => {
   vi.stubGlobal(
@@ -87,6 +101,9 @@ it("保存失败保留未提交的 Key 供修正", async () => {
 });
 
 it("逐接口展示权限失败和成功，并可查看实例关联", async () => {
+  const onOrder = vi.fn();
+  const onProduct = vi.fn();
+  const onOperation = vi.fn();
   vi.stubGlobal(
     "fetch",
     vi.fn(async (path: string) => ({
@@ -129,8 +146,16 @@ it("逐接口展示权限失败和成功，并可查看实例关联", async () =
             : config,
     })),
   );
-  render(<GrocySettings />);
+  render(
+    <GrocySettings
+      onOrder={onOrder}
+      onProduct={onProduct}
+      onOperation={onOperation}
+    />,
+  );
   fireEvent.click(await screen.findByText("测试已保存连接"));
+  expect(await screen.findByText("当前无法读取：产品目录")).toBeVisible();
+  fireEvent.click(screen.getByText("查看接口权限明细"));
   expect(await screen.findByText("stock：可读取")).toBeInTheDocument();
   expect(
     screen.getByText(/objects\/products：权限不足（permission）/),
@@ -138,6 +163,13 @@ it("逐接口展示权限失败和成功，并可查看实例关联", async () =
   fireEvent.click(screen.getByText("查看实例关联与待处理操作"));
   expect(await screen.findByText(/订单 order-one · 水/)).toBeInTheDocument();
   expect(screen.getByText(/操作 op.*待处理/)).toBeInTheDocument();
+  expect(screen.getByText(/操作 op.*结果待确认/)).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "查看订单" }));
+  fireEvent.click(screen.getByRole("button", { name: "查看商品库存" }));
+  fireEvent.click(screen.getByRole("button", { name: "核对这项操作" }));
+  expect(onOrder).toHaveBeenCalledWith("order-one");
+  expect(onProduct).toHaveBeenCalledWith(1);
+  expect(onOperation).toHaveBeenCalledWith("op", 1);
 });
 
 it("未绑定实例和历史处理结果可见", async () => {
@@ -177,4 +209,70 @@ it("未绑定实例和历史处理结果可见", async () => {
   );
   fireEvent.click(screen.getByText("查看实例关联与待处理操作"));
   expect(await screen.findByText(/操作 done.*历史记录/)).toBeInTheDocument();
+});
+
+it("位置读取失败可重试，搜索名称和编号，保留清单外的旧默认值", async () => {
+  let offline = true;
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (path: string) => {
+      if (path.endsWith("/receipt/options"))
+        return {
+          ok: !offline,
+          status: offline ? 503 : 200,
+          json: async () =>
+            offline
+              ? { detail: "暂时离线" }
+              : {
+                  locations: [
+                    { id: 2, name: "厨房" },
+                    { id: 8, name: "地下室" },
+                  ],
+                },
+        };
+      return {
+        ok: true,
+        json: async () => ({ ...config, default_location_id: 32 }),
+      };
+    }),
+  );
+  render(<GrocySettings />);
+  const retry = await screen.findByRole("button", { name: "重新读取位置" });
+  expect(screen.getByLabelText(/默认入库位置/)).toHaveValue(32);
+  offline = false;
+  fireEvent.click(retry);
+  const select = await screen.findByRole("combobox", { name: "默认入库位置" });
+  expect(select).toHaveValue("32");
+  expect(
+    screen.getByRole("option", { name: /当前保存的位置 #32/ }),
+  ).toBeVisible();
+  const search = screen.getByRole("searchbox");
+  fireEvent.change(search, { target: { value: "厨房" } });
+  expect(screen.queryByRole("option", { name: /地下室/ })).toBeNull();
+  fireEvent.change(select, { target: { value: "2" } });
+  fireEvent.change(search, { target: { value: "#8" } });
+  expect(screen.getByRole("option", { name: /地下室/ })).toBeVisible();
+  expect(select).toHaveValue("2");
+  fireEvent.change(select, { target: { value: "" } });
+  expect(select).toHaveValue("");
+});
+
+it("不兼容版本仍显示各项结果，无版本号及权限清单时给出可识别结果", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (path: string) => ({
+      ok: true,
+      json: async () =>
+        path.endsWith("/check")
+          ? { version: "", compatible: false, write_permission: "未执行写入" }
+          : { ...config, enabled: false },
+    })),
+  );
+  render(<GrocySettings />);
+  fireEvent.click(
+    await screen.findByRole("button", { name: "测试已保存连接" }),
+  );
+  expect(await screen.findByText(/版本未知/)).toHaveTextContent(
+    "暂仅支持 Grocy 4.x",
+  );
 });

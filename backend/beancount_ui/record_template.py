@@ -119,8 +119,19 @@ class RecordTemplate(BaseModel):
             "currency": "CNY",
             "token": "*",
         }
+        accounts = {
+            "income": "Income:Example",
+            "deposit": "Assets:Bank",
+            "category": "Expenses:Example",
+            "payment": "Assets:Cash",
+        }
         values = {
-            key: field.value or samples[field.type]
+            key: field.value
+            or (
+                accounts.get(key, samples["account"])
+                if field.type == "account"
+                else samples[field.type]
+            )
             for key, field in self.fields.items()
             if field.mode == "input"
         }

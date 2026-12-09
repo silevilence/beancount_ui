@@ -18,6 +18,7 @@ export interface Product {
   location_id: number;
   min_stock_amount: string;
   default_best_before_days?: number;
+  default_consume_location_id?: number;
   enable_tare_weight_handling?: number;
   parent_product_id?: number | null;
   no_own_stock?: number | string;
@@ -33,7 +34,13 @@ export interface Named {
 export interface InventoryData {
   purchase_quantities?: Record<
     string,
-    { pending: string; received_unsynced: string; order_ids: string[] }
+    {
+      pending: string;
+      received_unsynced: string;
+      order_ids: string[];
+      order_labels?: Record<string, string>;
+      order_pending?: Record<string, string>;
+    }
   >;
   currency: string;
   instance_id: string;
@@ -137,6 +144,9 @@ export function inventoryTree(
     );
     if (!(
       showAll ||
+      query.trim() ||
+      Number(data.purchase_quantities?.[String(p.id)]?.pending) > 0 ||
+      Number(data.purchase_quantities?.[String(p.id)]?.received_unsynced) > 0 ||
       totals(p).amount > 0 ||
       Number(p.min_stock_amount) > 0 ||
       alert
@@ -190,7 +200,15 @@ export default function Inventory({
   onPurchase,
   onOrder,
   onSettings,
+  initialProductId,
+  initialStockId,
+  initialLocationId,
+  initialOperation,
 }: {
+  initialProductId?: number;
+  initialStockId?: string;
+  initialLocationId?: number;
+  initialOperation?: string;
   onPurchase?: (product: Product, inventory: InventoryData) => void;
   onOrder?: (id: string) => void;
   onSettings?: () => void;
@@ -204,7 +222,33 @@ export default function Inventory({
   const [error, setError] = useState("");
   const [detailError, setDetailError] = useState("");
   const [busy, setBusy] = useState(false);
-  const [manage, setManage] = useState(false);
+  const [manage, setManage] = useState<"products" | "base" | "edit">();
+  const [notice, setNotice] = useState("");
+  const [alertFilter, setAlertFilter] = useState("");
+  const [opsError, setOpsError] = useState("");
+  const opsSequence = useRef(0);
+  const returnScroll = useRef({ page: 0, panel: 0 });
+  const [batchAction, setBatchAction] = useState<{
+    stockId: string;
+    locationId: number;
+    action: string;
+  }>();
+  const [actionLocked, setActionLocked] = useState(false);
+  const actionPanel = useRef<HTMLDivElement>(null);
+  const openedLink = useRef("");
+  const activeProduct = useRef<number | undefined>(undefined);
+  async function loadOperations() {
+    const seq = ++opsSequence.current;
+    try {
+      const ops = await api<StockOperation[]>("/grocy/operations");
+      if (seq === opsSequence.current) {
+        setOperations(Array.isArray(ops) ? ops : []);
+        setOpsError("");
+      }
+    } catch (e) {
+      if (seq === opsSequence.current) setOpsError(reasonOf(e));
+    }
+  }
   const [showLog, setShowLog] = useState(false);
   const [operations, setOperations] = useState<StockOperation[]>([]);
   const refreshSequence = useRef(0);
@@ -224,9 +268,14 @@ export default function Inventory({
       const inventory = await api<InventoryData>("/grocy/inventory");
       if (seq !== refreshSequence.current) return;
       setData(inventory);
-      const ops = await api<StockOperation[]>("/grocy/operations");
-      if (seq === refreshSequence.current)
-        setOperations(Array.isArray(ops) ? ops : []);
+      const active = inventory.products.find(
+        (p) => String(p.id) === String(activeProduct.current),
+      );
+      setSelected(active);
+      await Promise.all([
+        loadOperations(),
+        active ? loadDetail(active.id) : undefined,
+      ]);
     } catch (e) {
       if (seq === refreshSequence.current) setError(reasonOf(e));
     } finally {
@@ -245,15 +294,23 @@ export default function Inventory({
       window.matchMedia?.("(max-width: 760px)").matches
     )
       detailPanel.current?.scrollIntoView?.({ block: "start" });
-    const seq = ++sequence.current;
+    if (activeProduct.current !== product.id) setBatchAction(undefined);
+    activeProduct.current = product.id;
     setSelected(product);
     setDetail(undefined);
+    await loadDetail(product.id);
+  }
+  async function loadDetail(id: number) {
+    const seq = ++sequence.current;
     setDetailError("");
     try {
-      const v = await api<ProductView>(`/grocy/products/${product.id}`);
+      const v = await api<ProductView>(`/grocy/products/${id}`);
       if (seq === sequence.current) setDetail(v);
     } catch (e) {
-      if (seq === sequence.current) setDetailError(reasonOf(e));
+      if (seq === sequence.current) {
+        setDetail(undefined);
+        setDetailError(reasonOf(e));
+      }
     }
   }
   function has(kind: string, id: number) {
@@ -261,15 +318,101 @@ export default function Inventory({
       (a) => String(a.product_id ?? a.product?.id ?? a.id) === String(id),
     );
   }
+  const linkProduct =
+    initialProductId ??
+    operations.find((o) => o.id === initialOperation)?.product_id;
+  useEffect(() => {
+    const token = [
+      linkProduct,
+      initialStockId,
+      initialLocationId,
+      initialOperation,
+    ].join("/");
+    if (!data || !linkProduct || openedLink.current === token) return;
+    openedLink.current = token;
+    const p = data.products.find((p) => String(p.id) === String(linkProduct));
+    if (!p) {
+      setNotice("关联产品已不在当前目录");
+      return;
+    }
+    setShowAll(true);
+    void pick(p);
+  }, [data, linkProduct, initialStockId, initialLocationId, initialOperation]);
+  useEffect(() => {
+    if (initialOperation && detail)
+      document
+        .getElementById("stock-op-" + initialOperation)
+        ?.scrollIntoView?.({ block: "center" });
+  }, [initialOperation, detail, operations]);
+  const alertOptions = [
+    ["missing_products", "缺货"],
+    ["due_products", "临期"],
+    ["overdue_products", "已过最佳食用期"],
+    ["expired_products", "已过期"],
+  ];
   let hiddenBelow = Infinity;
-  const rows = (data ? inventoryTree(data, query, showAll) : []).filter(
+  const rows = (data ? inventoryTree(data, query.trim(), showAll) : []).filter(
     (row) => {
+      if (alertFilter) return has(alertFilter, row.product.id);
       if (row.depth > hiddenBelow) return false;
       hiddenBelow =
         !query && collapsed.includes(row.product.id) ? row.depth : Infinity;
       return true;
     },
   );
+  const distribution = new Map<number, number>();
+  for (const entry of detail?.entries ?? []) {
+    distribution.set(
+      entry.location_id,
+      (distribution.get(entry.location_id) ?? 0) + Number(entry.amount),
+    );
+  }
+  const visibleSelected = rows.some((r) => r.product.id === selected?.id);
+  function showManagement(value: typeof manage) {
+    returnScroll.current = {
+      page: window.scrollY,
+      panel: detailPanel.current?.scrollTop ?? 0,
+    };
+    setNotice("");
+    setManage(value);
+  }
+  function leaveManagement(message?: string) {
+    setManage(undefined);
+    setNotice(message ?? "");
+    requestAnimationFrame(() => {
+      window.scrollTo?.(0, returnScroll.current.page);
+      if (detailPanel.current)
+        detailPanel.current.scrollTop = returnScroll.current.panel;
+    });
+  }
+  if (manage && data)
+    return (
+      <>
+        {error && (
+          <Notice tone="error">
+            {error}
+            <button onClick={() => void refresh()}>重试读取资料</button>
+          </Notice>
+        )}
+        <MasterData
+          data={data}
+          section={manage === "base" ? "base" : "products"}
+          initialProduct={manage === "edit" ? selected : undefined}
+          onChanged={refresh}
+          onClose={leaveManagement}
+          onViewProduct={(p) => {
+            setManage(undefined);
+            setNotice("");
+            setQuery(p.name);
+            setAlertFilter("");
+            void pick(p);
+            requestAnimationFrame(() =>
+              detailPanel.current?.scrollIntoView?.({ block: "start" }),
+            );
+          }}
+        />
+      </>
+    );
   return (
     <section className="settings-page inventory-page">
       <header className="page-heading">
@@ -282,7 +425,6 @@ export default function Inventory({
           disabled={busy}
           onClick={() => {
             void refresh();
-            if (selected) void pick(selected);
           }}
         >
           {busy ? "正在读取…" : "刷新库存"}
@@ -304,21 +446,29 @@ export default function Inventory({
           {data && "。以下是旧数据，无法确认最新库存。"}
         </Notice>
       )}
-      <button
-        className="ghost"
-        disabled={!data || !!error}
-        title={
-          data && !error
-            ? undefined
-            : "需要先成功读取 Grocy 库存，才能管理产品与基础资料"
-        }
-        onClick={() => setManage(!manage)}
-      >
-        {manage ? "返回库存浏览" : "管理产品与基础资料"}
-      </button>
-      {manage && data && !error && (
-        <MasterData data={data} onChanged={refresh} />
+      {notice && <Notice>{notice}</Notice>}
+      {opsError && (
+        <Notice tone="warn">
+          操作历史读取失败：{opsError}{" "}
+          <button onClick={() => void loadOperations()}>重试操作历史</button>
+        </Notice>
       )}
+      <div className="toolbar">
+        <button
+          className="ghost"
+          disabled={!data || !!error}
+          onClick={() => showManagement("products")}
+        >
+          产品管理
+        </button>
+        <button
+          className="ghost"
+          disabled={!data || !!error}
+          onClick={() => showManagement("base")}
+        >
+          基础资料
+        </button>
+      </div>
       <label className="field">
         搜索产品
         <input
@@ -336,6 +486,22 @@ export default function Inventory({
         显示全部产品
       </label>
       {data && (
+        <label className="field">
+          筛选告警
+          <select
+            value={alertFilter}
+            onChange={(e) => setAlertFilter(e.target.value)}
+          >
+            <option value="">全部状态</option>
+            {alertOptions.map(([key, label]) => (
+              <option key={key} value={key}>
+                {label}（{data.alerts[key]?.length ?? 0}）
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
+      {data && (
         <div className="inventory-grid">
           <section className="panel card" ref={productList}>
             <h2>产品与告警</h2>
@@ -344,24 +510,31 @@ export default function Inventory({
             )}
             {!!data.products.length && !rows.length && (
               <p className="muted">
-                暂无有库存或告警的匹配产品，可开启“显示全部产品”。
+                {query || alertFilter
+                  ? "没有符合当前筛选的产品。"
+                  : "暂无有库存或告警的产品，可开启“显示全部产品”。"}
               </p>
             )}
             <div role="tree" aria-label="产品库存树">
               {rows.map(({ product: p, depth, amount, opened, parent }) => {
+                const expiry = data.stock.find(
+                  (s) => String(s.product_id) === String(p.id),
+                )?.best_before_date;
                 return (
                   <article
                     className={`inventory-row${depth ? " inventory-child" : ""}`}
                     role="treeitem"
                     aria-level={depth + 1}
                     aria-expanded={
-                      parent ? !collapsed.includes(p.id) || !!query : undefined
+                      parent && !alertFilter
+                        ? !collapsed.includes(p.id) || !!query
+                        : undefined
                     }
                     style={{ marginLeft: `${depth * 1.25}rem` }}
                     key={p.id}
                   >
                     <div className="inventory-title">
-                      {parent && (
+                      {parent && !query && !alertFilter && (
                         <button
                           className="ghost small"
                           aria-label={`${collapsed.includes(p.id) && !query ? "展开" : "收起"}${p.name}`}
@@ -389,8 +562,25 @@ export default function Inventory({
                       {amount} {nameOf(data.units, p.qu_id_stock)}
                     </strong>
                     <small>
-                      已开封 {opened} · {nameOf(data.locations, p.location_id)}
+                      已开封 {opened} · 默认入库位置：
+                      {nameOf(data.locations, p.location_id)}
                     </small>
+                    {p.id === selected?.id && distribution.size > 0 && (
+                      <small>
+                        实际存放：
+                        {Array.from(
+                          distribution,
+                          ([id, qty]) =>
+                            nameOf(data.locations, id) +
+                            " " +
+                            qty.toLocaleString("zh-CN", {
+                              maximumFractionDigits: 8,
+                            }) +
+                            " " +
+                            nameOf(data.units, p.qu_id_stock),
+                        ).join("、")}
+                      </small>
+                    )}
                     {data.purchase_quantities?.[String(p.id)] && (
                       <div className="muted small">
                         <p>
@@ -409,11 +599,25 @@ export default function Inventory({
                               className="ghost small"
                               onClick={() => onOrder?.(id)}
                             >
-                              查看订单 {id.slice(0, 8)}
+                              查看订单{" "}
+                              {data.purchase_quantities?.[String(p.id)]
+                                ?.order_labels?.[id] || id.slice(0, 8)}
+                              {data.purchase_quantities?.[String(p.id)]
+                                ?.order_pending?.[id] != null &&
+                                " · 待收 " +
+                                  data.purchase_quantities[String(p.id)]
+                                    .order_pending?.[id] +
+                                  " " +
+                                  nameOf(data.units, p.qu_id_stock)}
                             </button>
                           ),
                         )}
                       </div>
+                    )}
+                    {expiry && (
+                      <small>
+                        最近到期：{expiry.replace("2999-12-31", "不过期")}
+                      </small>
                     )}
                     <div className="inventory-alerts">
                       {has("missing_products", p.id) && (
@@ -451,105 +655,229 @@ export default function Inventory({
             aria-label="库存操作与批次详情"
             tabIndex={0}
           >
-            <h2>{selected?.name ?? "批次详情"}</h2>
-            <button
-              className="ghost small receipt-back"
-              onClick={() =>
-                productList.current?.scrollIntoView?.({ block: "start" })
-              }
-            >
-              返回产品列表
-            </button>
-            {selected && (
-              <>
-                <button
-                  className="ghost"
-                  aria-expanded={showLog}
-                  aria-controls="product-stock-log"
-                  onClick={() => setShowLog(!showLog)}
-                >
-                  {showLog ? "收起库存日志" : "查看该产品库存日志"}
-                </button>
-                {showLog && (
-                  <div id="product-stock-log">
-                    <StockLog product={selected} />
-                  </div>
-                )}
-              </>
-            )}
-            {!selected && (
+            {selected && !visibleSelected ? (
               <p className="muted">
-                选择产品，查看每个位置的数量、开封与保质期。
+                从当前筛选结果中选择产品，再查看批次或操作。
               </p>
-            )}
-            {detailError && (
-              <Notice
-                tone="error"
-                action={
-                  selected && (
-                    <button
-                      className="ghost small"
-                      onClick={() => void pick(selected)}
-                    >
-                      重试产品详情
-                    </button>
-                  )
-                }
-              >
-                {detailError}。详情不可用，请重试。
-              </Notice>
-            )}
-            {selected && !detail && !detailError && <p>正在读取批次…</p>}
-            {detail && (
+            ) : (
               <>
-                {selected &&
-                  !Number(selected.no_own_stock) &&
-                  !error &&
-                  !detailError && (
-                    <StockActionEditor
-                      key={selected.id}
-                      product={selected}
-                      data={data}
-                      entries={detail.entries}
-                      onChanged={async () => {
+                <h2>{selected?.name ?? "批次详情"}</h2>
+                {selected && (
+                  <button
+                    className="ghost small"
+                    disabled={!!error}
+                    onClick={() => showManagement("edit")}
+                  >
+                    编辑{selected.name}
+                  </button>
+                )}
+                <button
+                  className="ghost small receipt-back"
+                  onClick={() =>
+                    productList.current?.scrollIntoView?.({ block: "start" })
+                  }
+                >
+                  返回产品列表
+                </button>
+                {selected && (
+                  <>
+                    <button
+                      className="ghost"
+                      aria-expanded={showLog}
+                      aria-controls="product-stock-log"
+                      onClick={() => setShowLog(!showLog)}
+                    >
+                      {showLog ? "收起库存日志" : "查看该产品库存日志"}
+                    </button>
+                    {showLog && (
+                      <div id="product-stock-log">
+                        <StockLog
+                          product={selected}
+                          unit={nameOf(data.units, selected.qu_id_stock)}
+                          locations={data.locations}
+                        />
+                      </div>
+                    )}
+                  </>
+                )}
+                {!selected && (
+                  <p className="muted">
+                    选择产品，查看每个位置的数量、开封与保质期。
+                  </p>
+                )}
+                {detailError && (
+                  <Notice
+                    tone="error"
+                    action={
+                      selected && (
+                        <button
+                          className="ghost small"
+                          onClick={() => void pick(selected)}
+                        >
+                          重试产品详情
+                        </button>
+                      )
+                    }
+                  >
+                    {detailError}。详情不可用，请重试。
+                  </Notice>
+                )}
+                {selected && !detail && !detailError && <p>正在读取批次…</p>}
+                {selected && detail && (
+                  <>
+                    {detail.entries.length > 0 && (
+                      <p>
+                        当前批次合计{" "}
+                        {detail.entries
+                          .reduce((sum, e) => sum + Number(e.amount), 0)
+                          .toLocaleString("zh-CN", {
+                            maximumFractionDigits: 8,
+                          })}{" "}
+                        {nameOf(data.units, selected.qu_id_stock)}
+                      </p>
+                    )}
+                    {!detail.entries.length && (
+                      <p className="muted">当前无库存批次。</p>
+                    )}
+                    {actionLocked && (
+                      <p role="status">
+                        请先在下方处理当前库存操作，再选择其他批次。
+                      </p>
+                    )}
+                    {detail.entries.map((e) => (
+                      <article className="inventory-row" key={e.id}>
+                        <strong>
+                          {e.amount}{" "}
+                          {selected && nameOf(data.units, selected.qu_id_stock)}
+                        </strong>
+                        <span>
+                          {nameOf(data.locations, e.location_id)} · 批次{" "}
+                          {e.stock_id}
+                        </span>
+                        <small>
+                          保质期{" "}
+                          {e.best_before_date === "2999-12-31"
+                            ? "不过期"
+                            : e.best_before_date}{" "}
+                          ·{" "}
+                          {Number(e.open)
+                            ? `已开封 ${e.opened_date ?? ""}`
+                            : "未开封"}
+                        </small>
+                        {selected &&
+                          !Number(selected.no_own_stock) &&
+                          !Number(selected.enable_tare_weight_handling) &&
+                          !error && (
+                            <div className="toolbar">
+                              {[
+                                ["consume", "消耗"],
+                                ["open", "开封"],
+                                ["transfer", "转移"],
+                              ]
+                                .filter(
+                                  ([key]) => key !== "open" || !Number(e.open),
+                                )
+                                .map(([action, label]) => (
+                                  <button
+                                    className="ghost small"
+                                    key={action}
+                                    disabled={actionLocked}
+                                    onClick={() => {
+                                      setBatchAction({
+                                        action,
+                                        stockId: e.stock_id,
+                                        locationId: e.location_id,
+                                      });
+                                      requestAnimationFrame(() =>
+                                        actionPanel.current?.scrollIntoView?.({
+                                          block: "center",
+                                        }),
+                                      );
+                                    }}
+                                  >
+                                    {label}这批
+                                  </button>
+                                ))}
+                            </div>
+                          )}
+                      </article>
+                    ))}
+                    {selected &&
+                      Number(selected.enable_tare_weight_handling) > 0 && (
+                        <Notice>此产品按皮重管理，请在 Grocy 中操作。</Notice>
+                      )}
+                    {selected && Number(selected.no_own_stock) > 0 && (
+                      <p>
+                        此产品汇总子产品库存，请选择可操作的子产品。
+                        {data.products
+                          .filter(
+                            (p) =>
+                              String(p.parent_product_id) ===
+                              String(selected.id),
+                          )
+                          .map((p) => (
+                            <button
+                              className="ghost small"
+                              key={p.id}
+                              onClick={() => {
+                                setQuery("");
+                                setAlertFilter("");
+                                setShowAll(true);
+                                setCollapsed([]);
+                                void pick(p);
+                              }}
+                            >
+                              {p.name}的批次
+                            </button>
+                          ))}
+                      </p>
+                    )}
+                    <div ref={actionPanel}>
+                      {selected &&
+                        !Number(selected.no_own_stock) &&
+                        !Number(selected.enable_tare_weight_handling) &&
+                        !error &&
+                        !detailError && (
+                          <StockActionEditor
+                            key={selected.id}
+                            product={selected}
+                            data={data}
+                            entries={detail.entries}
+                            history={operations}
+                            onLockChange={setActionLocked}
+                            batchAction={batchAction}
+                            initialStockId={
+                              String(selected.id) === String(initialProductId)
+                                ? initialStockId
+                                : undefined
+                            }
+                            initialLocationId={
+                              String(selected.id) === String(initialProductId)
+                                ? initialLocationId
+                                : undefined
+                            }
+                            onChanged={refresh}
+                          />
+                        )}
+                    </div>
+                    <OperationStatus
+                      anchor
+                      inventory={data}
+                      operations={operations.filter(
+                        (o) =>
+                          String(o.product_id) === String(selected?.id) &&
+                          o.status !== "draft" &&
+                          !o.evidence?.cancelled_preview,
+                      )}
+                      onChanged={async (operation) => {
+                        setOperations((previous) =>
+                          updateStockOperation(previous, operation),
+                        );
                         await refresh();
-                        await pick(selected);
                       }}
                     />
-                  )}
-                <OperationStatus
-                  operations={operations.filter(
-                    (o) => String(o.product_id) === String(selected?.id),
-                  )}
-                  onChanged={async (operation) => {
-                    setOperations((previous) =>
-                      updateStockOperation(previous, operation),
-                    );
-                    await refresh();
-                    if (selected) await pick(selected);
-                  }}
-                />
-                {!detail.entries.length && (
-                  <p className="muted">当前无库存批次。</p>
+                  </>
                 )}
-                {detail.entries.map((e) => (
-                  <article className="inventory-row" key={e.id}>
-                    <strong>
-                      {e.amount}{" "}
-                      {selected && nameOf(data.units, selected.qu_id_stock)}
-                    </strong>
-                    <span>
-                      {nameOf(data.locations, e.location_id)} · 批次{" "}
-                      {e.stock_id}
-                    </span>
-                    <small>
-                      保质期 {e.best_before_date} ·{" "}
-                      {Number(e.open)
-                        ? `已开封 ${e.opened_date ?? ""}`
-                        : "未开封"}
-                    </small>
-                  </article>
-                ))}
               </>
             )}
           </section>

@@ -156,11 +156,31 @@ class ManualStock:
                 enqueue(db, doc, "draft")
             return self.operations.get(identity)
 
+    def cancel(self, identity):
+        # Serialize against both a preview still being prepared and its confirmation.
+        with self.operations.operation_lock(identity), self.writer.guard():
+            with self.writer.database() as db:
+                exists = db.execute(
+                    "SELECT 1 FROM inventory_operations WHERE id=?", (identity,)
+                ).fetchone()
+            if not exists:
+                raise LedgerError("没有找到此库存预览，请先恢复原预览")
+            op = self.operations.get(identity)
+            if not op.get("manual"):
+                raise LedgerError("只能取消手动库存预览")
+            if op["status"] == "cancelled":
+                return op
+            if op["status"] != "draft":
+                raise LedgerError("该操作已经确认，请查看原操作结果")
+            return self.operations.record(identity, "cancelled", {"cancelled_preview": True})
+
     def commit(self, identity):
         with self.operations.operation_lock(identity):
             op = self.operations.get(identity)
             if not op.get("manual"):
                 raise LedgerError("请从订单收货处理此库存操作")
+            if op["status"] == "cancelled":
+                raise LedgerError("该操作已取消，请重新预览")
             if op["status"] == "draft":
                 self.operations.record(identity, "pending")
         result = self.operations.send(identity)

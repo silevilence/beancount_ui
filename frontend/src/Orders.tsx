@@ -513,7 +513,11 @@ export default function Orders({
                 checked={confirmed}
                 onChange={(e) => setConfirmed(e.target.checked)}
               />
-              我已确认关联交易及负债 / 付款语义
+              {kind === "settle"
+                ? `我已从 ${account || "所选账户"} 付款 ${amount || "…"} ${row.currency}`
+                : kind === "refund_paid"
+                  ? `我已收到 ${amount || "…"} ${row.currency} 退款，退回 ${account || "所选账户"}`
+                  : `我确认待付款减少 ${amount || "…"} ${row.currency}`}
             </label>
           </>
         ) : (

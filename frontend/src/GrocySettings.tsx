@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
 import { api, post, reasonOf } from "./api";
 import { Notice } from "./ui";
+import { syncLabels } from "./OperationStatus";
+import type { ReceiptOptions } from "./receiptDraft";
 
 export interface GrocyConfig {
   url: string;
@@ -16,6 +18,18 @@ interface ConnectionCheck {
   write_permission: string;
   checks: Record<string, { available: boolean; code: string; message: string }>;
 }
+const permissionNames: Record<string, string> = {
+  "system/info": "服务版本",
+  stock: "库存数量",
+  "stock/volatile": "库存告警",
+  "objects/products": "产品目录",
+  "objects/locations": "存放位置",
+  "objects/quantity_units": "库存单位",
+  "objects/quantity_unit_conversions": "单位换算",
+  "objects/shopping_locations": "采购地点",
+  "objects/product_groups": "产品分类",
+  "objects/stock_log?limit=1": "库存日志",
+};
 interface Bindings {
   locked: boolean;
   items: {
@@ -31,7 +45,15 @@ interface Bindings {
     needs_review: boolean;
   }[];
 }
-export default function GrocySettings() {
+export default function GrocySettings({
+  onProduct,
+  onOrder,
+  onOperation,
+}: {
+  onProduct?: (id: number) => void;
+  onOrder?: (id: string) => void;
+  onOperation?: (id: string, productId: number) => void;
+} = {}) {
   const [check, setCheck] = useState<ConnectionCheck>();
   const [bindings, setBindings] = useState<Bindings>();
   const [saved, setSaved] = useState<GrocyConfig>();
@@ -41,8 +63,15 @@ export default function GrocySettings() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
+  const [loadAttempt, setLoadAttempt] = useState(0);
+  const [locations, setLocations] = useState<ReceiptOptions["locations"]>();
+  const [products, setProducts] = useState<ReceiptOptions["products"]>([]);
+  const [locationError, setLocationError] = useState("");
+  const [locationQuery, setLocationQuery] = useState("");
+  const [locationAttempt, setLocationAttempt] = useState(0);
   useEffect(() => {
     let live = true;
+    setError("");
     api<GrocyConfig>("/grocy/config")
       .then((v) => {
         if (live) {
@@ -56,7 +85,33 @@ export default function GrocySettings() {
     return () => {
       live = false;
     };
-  }, []);
+  }, [loadAttempt]);
+  const useSavedConnection =
+    !!saved?.enabled && saved.key_configured && form?.url === saved.url;
+  useEffect(() => {
+    const controller = new AbortController();
+    setLocations(undefined);
+    setProducts([]);
+    setLocationError("");
+    setLocationQuery("");
+    if (useSavedConnection) {
+      api<ReceiptOptions>("/fulfillment/receipt/options", {
+        signal: controller.signal,
+      })
+        .then((options) => {
+          if (!Array.isArray(options.locations))
+            throw new Error("未收到位置清单");
+          if (!controller.signal.aborted) {
+            setLocations(options.locations);
+            setProducts(options.products ?? []);
+          }
+        })
+        .catch((cause) => {
+          if (!controller.signal.aborted) setLocationError(reasonOf(cause));
+        });
+    }
+    return () => controller.abort();
+  }, [saved, useSavedConnection, locationAttempt]);
   async function run(work: () => Promise<void>) {
     setBusy(true);
     setError("");
@@ -70,9 +125,26 @@ export default function GrocySettings() {
       setBusy(false);
     }
   }
+  const checks = Object.entries(check?.checks ?? {});
+  const unreadable = checks
+    .filter(([, result]) => !result.available)
+    .map(([path]) => permissionNames[path] ?? path);
   return (
     <>
-      {error && <Notice tone="error">{error}</Notice>}
+      {error && (
+        <Notice
+          tone="error"
+          action={
+            !saved && (
+              <button onClick={() => setLoadAttempt((n) => n + 1)}>
+                重试读取配置
+              </button>
+            )
+          }
+        >
+          {error}
+        </Notice>
+      )}
       {message && <Notice>{message}</Notice>}
       {check && (
         <section aria-label="连接检查结果">
@@ -83,16 +155,26 @@ export default function GrocySettings() {
               : "暂仅支持 Grocy 4.x，请核对版本"}{" "}
             · {check.write_permission}
           </Notice>
-          <ul>
-            {Object.entries(check.checks ?? {}).map(([path, result]) => (
-              <li key={path}>
-                {path}：
-                {result.available
-                  ? "可读取"
-                  : `${result.message}（${result.code}）`}
-              </li>
-            ))}
-          </ul>
+          <p>
+            {unreadable.length
+              ? "当前无法读取：" + unreadable.join("、")
+              : checks.length
+                ? "已检查的读取权限均可用。"
+                : "未收到各项读取权限的结果。"}
+          </p>
+          <details>
+            <summary>查看接口权限明细</summary>
+            <ul>
+              {checks.map(([path, result]) => (
+                <li key={path}>
+                  {path}：
+                  {result.available
+                    ? "可读取"
+                    : `${result.message}（${result.code}）`}
+                </li>
+              ))}
+            </ul>
+          </details>
         </section>
       )}
       <button
@@ -122,6 +204,22 @@ export default function GrocySettings() {
                 {bindings.items.map((i) => (
                   <li key={`${i.order_id}:${i.item_id}`}>
                     订单 {i.order_id} · {i.name} · Grocy #{i.product_id}
+                    {onOrder && (
+                      <button
+                        className="ghost small"
+                        onClick={() => onOrder(i.order_id)}
+                      >
+                        查看订单
+                      </button>
+                    )}
+                    {onProduct && (
+                      <button
+                        className="ghost small"
+                        onClick={() => onProduct(i.product_id)}
+                      >
+                        查看商品库存
+                      </button>
+                    )}
                   </li>
                 ))}
               </ul>
@@ -133,8 +231,22 @@ export default function GrocySettings() {
               <ul>
                 {bindings.operations.map((o) => (
                   <li key={o.id}>
-                    操作 {o.id} · Grocy #{o.product_id} · {o.status}
+                    操作 {o.id} · Grocy #{o.product_id} ·{" "}
+                    {
+                      products.find(
+                        (p) => Number(p.id) === Number(o.product_id),
+                      )?.name
+                    }{" "}
+                    {syncLabels[o.status] ?? o.status}
                     {o.needs_review ? " · 待处理" : " · 历史记录"}
+                    {o.needs_review && onOperation && (
+                      <button
+                        className="ghost small"
+                        onClick={() => onOperation(o.id, o.product_id)}
+                      >
+                        核对这项操作
+                      </button>
+                    )}
                   </li>
                 ))}
               </ul>
@@ -187,22 +299,89 @@ export default function GrocySettings() {
             />{" "}
             清除已保存 Key
           </label>
-          <label>
-            默认入库位置 ID（留空使用产品默认）
-            <input
-              type="number"
-              min="1"
-              value={form.default_location_id ?? ""}
-              onChange={(e) =>
-                setForm({
-                  ...form,
-                  default_location_id: e.target.value
-                    ? Number(e.target.value)
-                    : null,
-                })
+          {locations ? (
+            <>
+              <label>
+                搜索位置名称或编号
+                <input
+                  type="search"
+                  value={locationQuery}
+                  onChange={(e) => setLocationQuery(e.target.value)}
+                />
+              </label>
+              <label>
+                默认入库位置
+                <select
+                  aria-label="默认入库位置"
+                  value={form.default_location_id ?? ""}
+                  onChange={(e) =>
+                    setForm({
+                      ...form,
+                      default_location_id: e.target.value
+                        ? Number(e.target.value)
+                        : null,
+                    })
+                  }
+                >
+                  <option value="">使用产品默认位置</option>
+                  {form.default_location_id != null &&
+                    !locations.some(
+                      (l) => Number(l.id) === form.default_location_id,
+                    ) && (
+                      <option value={form.default_location_id}>
+                        当前保存的位置 #{form.default_location_id}
+                        （清单中未找到）
+                      </option>
+                    )}
+                  {locations
+                    .filter(
+                      (l) =>
+                        Number(l.id) === form.default_location_id ||
+                        `${l.name} #${l.id}`
+                          .toLowerCase()
+                          .includes(locationQuery.trim().toLowerCase()),
+                    )
+                    .map((l) => (
+                      <option key={l.id} value={l.id}>
+                        {l.name} · #{l.id}
+                      </option>
+                    ))}
+                </select>
+              </label>
+            </>
+          ) : (
+            <label>
+              默认入库位置 ID（留空使用产品默认）
+              <input
+                type="number"
+                min="1"
+                value={form.default_location_id ?? ""}
+                onChange={(e) =>
+                  setForm({
+                    ...form,
+                    default_location_id: e.target.value
+                      ? Number(e.target.value)
+                      : null,
+                  })
+                }
+              />
+            </label>
+          )}
+          {locationError && (
+            <Notice
+              tone="warn"
+              action={
+                <button onClick={() => setLocationAttempt((n) => n + 1)}>
+                  重新读取位置
+                </button>
               }
-            />
-          </label>
+            >
+              位置清单读取失败：{locationError}。仍可按编号设置。
+            </Notice>
+          )}
+          {!useSavedConnection && (
+            <small>保存并启用 Grocy 连接后，可直接按名称选择位置。</small>
+          )}
           <label>
             默认保质期天数（留空使用产品默认）
             <input
@@ -271,7 +450,7 @@ export default function GrocySettings() {
       <p className="muted small">
         由账本后端访问 Grocy。Key
         仅保存在后端状态目录；更换实例不会迁移旧产品关联。连接测试不会更改库存。
-        位置与单位编号可在库存管理 → 管理产品与基础资料中查看。
+        位置资料可在「库存管理 → 基础资料 → 位置」查看。
       </p>
     </>
   );

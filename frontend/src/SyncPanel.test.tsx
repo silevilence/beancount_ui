@@ -1,4 +1,10 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { useState } from "react";
 import { expect, it, vi } from "vitest";
 import SyncDialog from "./SyncDialog";
@@ -79,7 +85,7 @@ it("页面保存认证后清空 Token，重新打开保留状态，并支持检�
   await refreshSync();
   expect(screen.getByLabelText("GitHub 用户名")).toHaveValue("example");
   expect(screen.getByLabelText("GitHub Token")).toHaveValue("ghp_test_private");
-  expect(screen.getByText("检查 GitHub 连接")).toBeDisabled();
+  expect(screen.getByText("测试已保存的 GitHub 连接")).toBeDisabled();
   fireEvent.click(screen.getByText("保存 GitHub 认证"));
   expect(await screen.findByText(/GitHub 认证已保存/)).toBeInTheDocument();
   expect(screen.getByLabelText("GitHub Token")).toHaveValue("");
@@ -93,9 +99,14 @@ it("页面保存认证后清空 Token，重新打开保留状态，并支持检�
   fireEvent.click(screen.getByText("备份中心"));
   expect(await screen.findByLabelText("GitHub 用户名")).toHaveValue("example");
   expect(screen.getByLabelText("GitHub Token")).toHaveValue("");
-  fireEvent.click(screen.getByText("检查 GitHub 连接"));
+  fireEvent.click(screen.getByText("测试已保存的 GitHub 连接"));
   expect(await screen.findByText("仓库和目标分支可读取")).toBeInTheDocument();
   fireEvent.click(screen.getByText("移除 GitHub 认证"));
+  expect(calls.filter((c) => c.path === "github-auth")).toHaveLength(1);
+  fireEvent.click(screen.getByRole("button", { name: "取消" }));
+  expect(calls.filter((c) => c.path === "github-auth")).toHaveLength(1);
+  fireEvent.click(screen.getByText("移除 GitHub 认证"));
+  fireEvent.click(screen.getByRole("button", { name: "确认移除认证" }));
   expect(
     await screen.findByText(/页面保存的 GitHub 认证已移除/),
   ).toBeInTheDocument();
@@ -159,7 +170,11 @@ it("未接入时可以保存代理，轮询不覆盖输入，失败保留输入�
   );
   reject = false;
   fireEvent.click(screen.getByText("保存代理设置"));
-  expect(await screen.findByText(/代理设置已保存/)).toBeInTheDocument();
+  expect(
+    await within(screen.getByRole("region", { name: "网络代理" })).findByText(
+      /代理设置已保存/,
+    ),
+  ).toBeInTheDocument();
   expect(calls.filter((c) => c.path === "proxy").at(-1)?.body).toEqual({
     mode: "custom",
     url: "socks5h://192.168.1.10:7890",
@@ -513,4 +528,97 @@ it("状态响应无效时提示可重试，恢复后显示真实状态", async (
   fireEvent.click(screen.getByText("重试"));
   expect(await screen.findByText("已保存 · 待提交")).toBeInTheDocument();
   expect(screen.queryByText(/备份状态读取失败/)).not.toBeInTheDocument();
+});
+
+it("本地缺 .git 的非空目录保留已有账本，禁用克隆和接入预览", async () => {
+  const calls = serve(() =>
+    ok(
+      status({
+        repository: false,
+        directory_empty: false,
+        connected: false,
+        remote: "",
+        error: "账本目录已有文件但缺少 .git",
+      }),
+    ),
+  );
+  render(<Harness />);
+  fireEvent.click(await screen.findByRole("button", { name: "备份中心" }));
+  const center = within(screen.getByRole("dialog", { name: "备份中心" }));
+  expect(await center.findByText(/账本目录已有文件但缺少 .git/)).toBeVisible();
+  expect(center.getByRole("button", { name: "克隆到空目录" })).toBeDisabled();
+  expect(center.getByRole("button", { name: "预览接入范围" })).toBeDisabled();
+  expect(center.queryByRole("button", { name: "检查接入范围" })).toBeNull();
+  expect(calls.every((c) => c.path === "/status")).toBe(true);
+});
+
+it("手动备份重读失败使旧推送确认失效，恢复后才能重新确认", async () => {
+  let failed = false;
+  const calls = serve((path) =>
+    path === "backup-preview"
+      ? failed
+        ? fail("远端暂不可用", 503)
+        : ok({
+            revision: "r",
+            head: "h",
+            message: "已校验 1 个文件",
+            files: ["new.bean"],
+            excluded: [],
+            diff: "",
+            outgoing_count: null,
+          })
+      : ok(status({ error: "上次备份网络中断" })),
+  );
+  render(<Harness />);
+  fireEvent.click(await screen.findByRole("button", { name: "备份中心" }));
+  const center = within(screen.getByRole("dialog", { name: "备份中心" }));
+  fireEvent.click(center.getByRole("button", { name: "重试立即同步" }));
+  expect(await center.findByText("待推送数量需联网核验")).toBeVisible();
+  failed = true;
+  const again = center.getByRole("button", { name: "重新预览" });
+  await waitFor(() => expect(again).toBeEnabled());
+  fireEvent.click(again);
+  expect(await center.findByText(/备份操作失败：远端暂不可用/)).toBeVisible();
+  expect(center.queryByRole("button", { name: "确认校验并推送" })).toBeNull();
+  failed = false;
+  const start = center.getByRole("button", { name: "立即同步" });
+  await waitFor(() => expect(start).toBeEnabled());
+  fireEvent.click(start);
+  expect(
+    await center.findByRole("button", { name: "确认校验并推送" }),
+  ).toBeVisible();
+  expect(calls.some((c) => c.path === "backup")).toBe(false);
+});
+
+it("仓库冲突给出人工核对目录、远端分支和恢复指南", async () => {
+  serve(() => ok(status({ blocked: true, error: "", branch: "账簿分支" })));
+  render(<Harness />);
+  fireEvent.click(await screen.findByRole("button", { name: "备份中心" }));
+  const message = await screen.findByRole("alert");
+  expect(message).toHaveTextContent("未完成的合并");
+  expect(message).toHaveTextContent("/data/ledger");
+  expect(message).toHaveTextContent("账簿分支");
+  expect(
+    within(message).getByRole("link", { name: "查看同步与冲突处理指南" }),
+  ).toHaveAttribute("href", expect.stringContaining("github-sync.md"));
+});
+
+it("首次离线时无虚构的分支、数量或接入计划，恢复后才出现手动同步", async () => {
+  let down = true;
+  serve((path) =>
+    path === "/status" && down
+      ? fail("暂时离线", 503)
+      : ok(status({ branch: "真实分支" })),
+  );
+  render(<Harness />);
+  fireEvent.click(screen.getByRole("button", { name: "备份中心" }));
+  const center = within(screen.getByRole("dialog", { name: "备份中心" }));
+  const retry = await center.findByRole("button", { name: "重试读取备份状态" });
+  expect(center.queryByText("master-1")).toBeNull();
+  expect(center.queryByText("0 个文件")).toBeNull();
+  expect(center.queryByRole("button", { name: "克隆到空目录" })).toBeNull();
+  down = false;
+  fireEvent.click(retry);
+  expect(await center.findByText("真实分支")).toBeVisible();
+  expect(center.getByRole("button", { name: "立即同步" })).toBeVisible();
 });

@@ -11,9 +11,13 @@ import OperationStatus, {
 import ReceiptEditor from "./ReceiptEditor";
 import ReceiptBatch from "./ReceiptBatch";
 import type { ReceiptDraft } from "./receiptDraft";
-import OrderCorrections from "./OrderCorrections";
+import OrderCorrections, { receiptGoods } from "./OrderCorrections";
 import type { DraftItem } from "./BatchEditor";
-import PurchaseItems, { blankItem, type PurchaseItem } from "./PurchaseItems";
+import PurchaseItems, {
+  PurchaseSummary,
+  blankItem,
+  type PurchaseItem,
+} from "./PurchaseItems";
 import { post } from "./api";
 import { requestId } from "./requestId";
 import { shanghaiToday } from "./format";
@@ -25,9 +29,12 @@ import { Chip, Empty, Notice, Segmented } from "./ui";
 export interface Receipt {
   request_id: string;
   received_date: string;
-  lines: { item_id: string; quantity: string }[];
+  lines: { item_id: string; quantity: string; location_id?: number | null }[];
   voided?: boolean;
-  item_snapshots?: Record<string, { name: string; unit: string }>;
+  item_snapshots?: Record<
+    string,
+    { name: string; unit: string; product_id?: number | null }
+  >;
 }
 export interface ManagedOrder {
   corrections?: { action: string; reason: string }[];
@@ -55,6 +62,7 @@ interface Pending {
   body: Record<string, unknown>;
   preview?: Preview;
   uncertain?: boolean;
+  claimKey?: string;
 }
 export const receiptLabel: Record<string, string> = {
   pending: "待收货",
@@ -71,10 +79,18 @@ export default function OrderPage({
   journal,
   onChanged,
   initialOrder,
+  onCreateOrder,
+  onInventory,
 }: {
   journal: Journal;
   onChanged: () => Promise<void>;
   initialOrder?: string;
+  onCreateOrder?: () => void;
+  onInventory?: (
+    productId: number,
+    stockId?: string,
+    locationId?: number,
+  ) => void;
 }) {
   const key = `beancount-ui.orders.pending.${journal.identity ?? "default"}`;
   const [pending, setPending] = useState<Pending>(() => {
@@ -118,6 +134,9 @@ export default function OrderPage({
   const [error, setError] = useState("");
   const [listError, setListError] = useState("");
   const [message, setMessage] = useState("");
+  const [claimedOrder, setClaimedOrder] = useState("");
+  const [keepSelection, setKeepSelection] = useState("");
+  useEffect(() => setKeepSelection(""), [query, filter, from, to, selected]);
   const { confirm, actionDialog } = useActionDialog();
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -160,7 +179,7 @@ export default function OrderPage({
       (r) =>
         (!from || r.source.date >= from) &&
         (!to || r.source.date <= to) &&
-        `${r.source.payee} ${r.source.narration} ${r.source.note ?? ""} ${r.id}`
+        `${r.source.payee} ${r.source.narration} ${r.source.note ?? ""} ${r.id} ${r.items.map((i) => i.name).join(" ")}`
           .toLocaleLowerCase()
           .includes(query.trim().toLocaleLowerCase()) &&
         (filter === "all" ||
@@ -174,7 +193,11 @@ export default function OrderPage({
       (a, b) =>
         b.source.date.localeCompare(a.source.date) || a.id.localeCompare(b.id),
     );
-  const detail = visibleOrders.find((r) => r.id === selected);
+  const detail =
+    visibleOrders.find((r) => r.id === selected) ??
+    (keepSelection === selected
+      ? rows.find((r) => r.id === selected)
+      : undefined);
   const invalidDates = !!from && !!to && from > to;
   const olderPending = rows.filter(
     (r) =>
@@ -241,6 +264,7 @@ export default function OrderPage({
     void refresh();
   }, [journal.revision]);
   async function receiptChanged(operation?: StockOperation) {
+    setKeepSelection(selected);
     await refresh(operation);
     await onChanged();
   }
@@ -253,6 +277,7 @@ export default function OrderPage({
     setBusy(true);
     setError("");
     setMessage("");
+    setClaimedOrder("");
     try {
       await fn();
     } catch (e) {
@@ -266,6 +291,10 @@ export default function OrderPage({
     await work(async () => {
       const p = pending || {
         path,
+        claimKey:
+          path === "/fulfillment/claim/preview"
+            ? (candidate?.key ?? candidate?.id)
+            : undefined,
         body: {
           ...body,
           request_id: requestId(),
@@ -291,6 +320,12 @@ export default function OrderPage({
         block: "start",
       });
   }, [pending?.preview]);
+  const claiming = pending?.path === "/fulfillment/claim/preview";
+  const createOrder = (
+    <button disabled={!onCreateOrder} onClick={onCreateOrder}>
+      记购物订单
+    </button>
+  );
   return (
     <section className="settings-page orders-page">
       {actionDialog}
@@ -301,6 +336,7 @@ export default function OrderPage({
           确认收货一次完成：先用后付先记账再入库，已付款直接入库，不重复记账。
         </p>
         <div className="toolbar">
+          {createOrder}
           <Segmented
             label="订单页区块"
             value={tab}
@@ -322,7 +358,22 @@ export default function OrderPage({
       </header>
       {error && <Notice tone="error">{error}</Notice>}
       {tab !== "receipts" && listFailure}
-      {message && <Notice>{message}</Notice>}
+      {message && (
+        <Notice>
+          {message}{" "}
+          {claimedOrder && (
+            <button
+              disabled={!rows.some((row) => row.id === claimedOrder)}
+              onClick={() => {
+                openReceipt(claimedOrder);
+                setClaimedOrder("");
+              }}
+            >
+              查看这笔订单
+            </button>
+          )}
+        </Notice>
+      )}
       <div ref={batchRef}>
         <ReceiptBatch
           journal={journal}
@@ -335,7 +386,12 @@ export default function OrderPage({
       </div>
       {pending && (
         <section className="panel card" ref={pendingRef}>
-          <h2>确认账务处理</h2>
+          <h2>{claiming ? "核对历史购买与商品" : "确认账务处理"}</h2>
+          {claiming && (
+            <PurchaseSummary
+              items={(pending.body.items as PurchaseItem[]) ?? []}
+            />
+          )}
           {pending.preview ? (
             <>
               {Object.entries(pending.preview.diffs).map(([file, diff]) => (
@@ -371,11 +427,17 @@ export default function OrderPage({
                       { request_id: pending.preview!.request_id },
                     );
                     persist(null);
-                    setMessage(
-                      closed.status === "done"
-                        ? "原账务已经保存"
-                        : "原预览已取消，可重新处理账务",
-                    );
+                    if (claiming && closed.status === "done") {
+                      setMessage("已开始跟踪这笔购买，可继续确认收货。");
+                      setClaimedOrder(
+                        pending.claimKey ?? String(pending.body.source_id),
+                      );
+                    } else
+                      setMessage(
+                        closed.status === "done"
+                          ? "原账务已经保存"
+                          : "原预览已取消，可重新处理账务",
+                      );
                     await onChanged();
                     await refresh();
                   })
@@ -409,13 +471,27 @@ export default function OrderPage({
                       request_id: pending.preview!.request_id,
                     });
                     persist(null);
-                    setMessage("账务处理已保存");
+                    setMessage(
+                      claiming
+                        ? "已开始跟踪这笔购买，可继续确认收货。"
+                        : "账务处理已保存",
+                    );
+                    setClaimedOrder(
+                      claiming
+                        ? (pending.claimKey ??
+                            candidates.find(
+                              (c) => c.id === pending.body.source_id,
+                            )?.key ??
+                            String(pending.body.source_id))
+                        : "",
+                    );
+                    if (claiming) setClaim("");
                     await onChanged();
                     await refresh();
                   })
                 }
               >
-                确认保存账务
+                {claiming ? "确认认领" : "确认保存账务"}
               </button>
             )}
             {!pending.uncertain && (
@@ -702,7 +778,8 @@ export default function OrderPage({
                   <Empty>正在读取订单…</Empty>
                 ) : listError && !rows.length ? null : !rows.length ? (
                   <Empty>
-                    尚无收货订单。新建购物订单，或在「认领历史购买」中明确认领。
+                    尚无收货订单。可新建购物订单，或在「认领历史购买」中选择已有消费。
+                    {createOrder}
                   </Empty>
                 ) : !visibleOrders.length ? (
                   <p className="muted">
@@ -723,6 +800,13 @@ export default function OrderPage({
                       </button>
                       <small>
                         {r.source.date} · {r.source.total} {r.source.currency}
+                      </small>
+                      <small>
+                        {r.items
+                          .slice(0, 2)
+                          .map((i) => i.name)
+                          .join("、")}
+                        {r.items.length > 2 && " 等"}
                       </small>
                       {r.source.note && (
                         <p className="order-note">备注：{r.source.note}</p>
@@ -773,7 +857,26 @@ export default function OrderPage({
                     <div className="inventory-alerts">
                       <Chip>{receiptLabel[detail.receipt_state]}</Chip>
                       <Chip>{paymentLabel[detail.payment_state]}</Chip>
+                      {detail.source.mode === "deferred" && (
+                        <span>
+                          订单待付 {detail.source.unpaid}{" "}
+                          {detail.source.currency}
+                        </span>
+                      )}
                     </div>
+                    {detail.receipt_state === "cancelled" &&
+                      filter !== "cancelled" && (
+                        <button
+                          onClick={() => {
+                            setFilter("cancelled");
+                            setFrom("");
+                            setTo("");
+                            setQuery("");
+                          }}
+                        >
+                          查看已取消订单
+                        </button>
+                      )}
                     <details>
                       <summary>查看原始购买记录</summary>
                       {detail.source.file && (
@@ -844,7 +947,17 @@ export default function OrderPage({
                     <OrderCorrections
                       key={detail.id}
                       order={detail}
-                      onChanged={refresh}
+                      onChanged={async (released) => {
+                        setKeepSelection(selected);
+                        if (released) {
+                          setClaimedOrder("");
+                          setMessage(
+                            `「${detail.source.payee} · ${detail.source.narration}」已解除收货管理，原购买及更正历史已保留。`,
+                          );
+                        }
+                        await refresh();
+                      }}
+                      onInventory={onInventory}
                     />
                     <OperationStatus
                       operations={detail.operations || []}
@@ -854,12 +967,7 @@ export default function OrderPage({
                       detail.receipts.map((r) => (
                         <p key={r.request_id}>
                           {r.received_date} · {r.voided && "已作废 · "}
-                          {r.lines
-                            .map(
-                              (l) =>
-                                `${r.item_snapshots?.[l.item_id]?.name ?? detail.items.find((i) => i.id === l.item_id)?.name} ${l.quantity}`,
-                            )
-                            .join("、")}
+                          {receiptGoods(detail, r)}
                         </p>
                       ))
                     ) : (

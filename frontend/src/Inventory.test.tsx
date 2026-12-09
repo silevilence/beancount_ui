@@ -1,4 +1,10 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { expect, it, vi } from "vitest";
 import Inventory, { inventoryTree, type InventoryData } from "./Inventory";
 
@@ -279,4 +285,183 @@ it("显示库存告警与批次，刷新失败保留旧数据标识", async () =
   fail = true;
   fireEvent.click(screen.getByText("刷新库存"));
   expect(await screen.findByText(/以下是旧数据/)).toBeInTheDocument();
+});
+
+it("从异常操作打开指定产品，重试历史、按批转移并切回独立目录", async () => {
+  const products = [
+    { id: 1, name: "牛奶", qu_id_stock: 1, qu_id_purchase: 1, location_id: 1 },
+    { id: 2, name: "面包", qu_id_stock: 1, qu_id_purchase: 1, location_id: 2 },
+    { id: 3, name: "称重瓶", qu_id_stock: 1, enable_tare_weight_handling: 1 },
+  ];
+  const row = {
+    id: 12,
+    stock_id: "milk-3",
+    location_id: 2,
+    amount: "2",
+    open: 0,
+    best_before_date: "2999-12-31",
+  };
+  let fail = true;
+  vi.stubGlobal("scrollTo", vi.fn());
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (path: string) => {
+      if (path.endsWith("/operations") && fail)
+        return {
+          ok: false,
+          status: 503,
+          json: async () => ({ detail: "离线" }),
+        };
+      return {
+        ok: true,
+        json: async () =>
+          path.endsWith("/operations")
+            ? [
+                {
+                  id: "delivery",
+                  product_id: 1,
+                  status: "success",
+                  action: "transfer",
+                  payload: {
+                    amount: "2",
+                    location_id_from: 1,
+                    location_id_to: 2,
+                    stock_entry_id: "milk-3",
+                  },
+                  evidence: {
+                    checked_at: 100,
+                    transaction: [{ id: 15, stock_id: "milk-3" }],
+                  },
+                },
+              ]
+            : path.includes("/products/")
+              ? { entries: [row] }
+              : {
+                  products,
+                  stock: [
+                    {
+                      product_id: 1,
+                      amount: "2",
+                      best_before_date: "2999-12-31",
+                    },
+                  ],
+                  locations: [
+                    { id: 1, name: "仓库" },
+                    { id: 2, name: "冰箱" },
+                  ],
+                  units: [{ id: 1, name: "瓶" }],
+                  alerts: { due_products: [{ product_id: 1 }] },
+                  shopping_locations: [],
+                  conversions: [],
+                },
+      };
+    }),
+  );
+  render(<Inventory initialOperation="delivery" />);
+  expect(await screen.findByText(/操作历史读取失败/)).toBeVisible();
+  fail = false;
+  fireEvent.click(screen.getByRole("button", { name: "重试操作历史" }));
+  expect(await screen.findByText(/实际存放：冰箱 2 瓶/)).toBeVisible();
+  expect(screen.getByText(/仓库 → 冰箱/)).toBeVisible();
+  expect(screen.getByText(/远端流水/)).toHaveTextContent("#15");
+  fireEvent.click(screen.getByRole("button", { name: "转移这批" }));
+  expect(screen.getByLabelText("库存动作")).toHaveValue("transfer");
+  expect(screen.getByLabelText(/批次（/)).toHaveValue("milk-3");
+  expect(screen.getByRole("button", { name: "预览库存动作" })).toBeDisabled();
+  fireEvent.change(screen.getByLabelText("目标位置"), {
+    target: { value: "1" },
+  });
+  expect(screen.getByRole("button", { name: "预览库存动作" })).toBeEnabled();
+  fireEvent.click(screen.getByRole("button", { name: "编辑牛奶" }));
+  expect(screen.queryByLabelText("搜索产品")).not.toBeInTheDocument();
+  expect(screen.getByLabelText("名称")).toHaveValue("牛奶");
+  fireEvent.click(screen.getByRole("button", { name: "取消编辑" }));
+  await screen.findByRole("button", { name: "编辑牛奶" });
+  fireEvent.click(screen.getByRole("button", { name: "基础资料" }));
+  expect(screen.getByLabelText("搜索位置")).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "返回库存浏览" }));
+  fireEvent.change(screen.getByLabelText("搜索产品"), {
+    target: { value: "称重" },
+  });
+  expect(
+    screen.queryByRole("button", { name: "预览库存动作" }),
+  ).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "称重瓶" }));
+  expect(await screen.findByText(/此产品按皮重管理/)).toBeVisible();
+  fireEvent.change(screen.getByLabelText("筛选告警"), {
+    target: { value: "due_products" },
+  });
+  expect(screen.getByText("没有符合当前筛选的产品。")).toBeVisible();
+  fireEvent.change(screen.getByLabelText("搜索产品"), {
+    target: { value: "" },
+  });
+  expect(screen.getByRole("button", { name: "牛奶" })).toBeVisible();
+  expect(
+    screen.queryByRole("button", { name: "面包" }),
+  ).not.toBeInTheDocument();
+});
+
+it("预览、确认和余量刷新期间，批次按钮等待本次操作完成再接受下一次选择", async () => {
+  const catalogue = {
+    instance_id: "test",
+    products: [{ id: 1, name: "红茶", location_id: 1, qu_id_stock: 1 }],
+    stock: [{ product_id: 1, amount: "4" }],
+    locations: [
+      { id: 1, name: "茶柜" },
+      { id: 2, name: "冰箱" },
+    ],
+    units: [{ id: 1, name: "袋" }],
+    alerts: {},
+  };
+  let release!: () => void,
+    afterCommit = false;
+  const snapshot = new Promise<void>((r) => {
+    release = r;
+  });
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (path: string) => {
+      if (path.endsWith("/inventory") && afterCommit) await snapshot;
+      if (path.endsWith("/commit")) afterCommit = true;
+      return {
+        ok: true,
+        json: async () =>
+          path.endsWith("/inventory")
+            ? catalogue
+            : path.endsWith("/operations")
+              ? []
+              : path.endsWith("/products/1")
+                ? {
+                    entries: [
+                      {
+                        id: 1,
+                        stock_id: "new",
+                        amount: "4",
+                        location_id: 1,
+                        open: 0,
+                      },
+                    ],
+                  }
+                : {
+                    id: "one",
+                    status: path.endsWith("/preview") ? "draft" : "success",
+                  },
+      };
+    }),
+  );
+  render(<Inventory />);
+  fireEvent.click(await screen.findByRole("button", { name: "红茶" }));
+  fireEvent.click(await screen.findByRole("button", { name: "开封这批" }));
+  fireEvent.click(screen.getByRole("button", { name: "预览库存动作" }));
+  const confirm = await screen.findByRole("button", { name: "确认库存操作" });
+  const transfer = screen.getByRole("button", { name: "转移这批" });
+  expect(transfer).toBeDisabled();
+  fireEvent.click(confirm);
+  await waitFor(() => expect(afterCommit).toBe(true));
+  expect(transfer).toBeDisabled();
+  release();
+  await waitFor(() => expect(transfer).toBeEnabled());
+  fireEvent.click(transfer);
+  expect(screen.getByLabelText("库存动作")).toHaveValue("transfer");
+  expect(screen.getByLabelText(/批次（/)).toHaveValue("new");
 });

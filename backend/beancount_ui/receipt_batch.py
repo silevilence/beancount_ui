@@ -53,11 +53,17 @@ class ReceiptBatch:
                 i["product_id"]
                 for r in request.receipts
                 for i in docs.get(r.order_id, {}).get("items", [])
+                if any(str(line.item_id) == i["id"] for line in r.lines)
             )
             options = Grocy(self.writer.state).receipt_options() if linked else None
-            receipts = [
-                self.flow.preview(r, batch_id=identity, options=options) for r in request.receipts
-            ]
+            receipts = []
+            for index, receipt in enumerate(request.receipts, 1):
+                try:
+                    receipts.append(self.flow.preview(receipt, batch_id=identity, options=options))
+                except LedgerError as exc:
+                    source = docs.get(receipt.order_id, {}).get("source", {})
+                    label = f"{source.get('payee', '')} {source.get('narration', '')}".strip()
+                    raise LedgerError(f"第 {index} 单 {label}：{exc}") from exc
             items = [
                 BatchItem(
                     order=OrderInput(
@@ -134,6 +140,9 @@ class ReceiptBatch:
                 )
             if result["financial"]:
                 self.writer.commit(result["financial"]["request_id"])
+                for receipt in result["receipts"]:
+                    if receipt["financial"]:
+                        receipt["settlement_status"] = "done"
             result["status"] = "processing"
             self.save(result)
         for index, receipt in enumerate(result["receipts"]):

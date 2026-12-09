@@ -59,6 +59,11 @@ function setup(fail = "") {
               routes: Object.keys(input.layout.routes).map((business) => ({
                 business,
                 target: input.layout.routes[business].target,
+                example:
+                  business === "balance" &&
+                  input.layout.routes[business].template
+                    ? { kind: "balance", lines: ["Assets:Cash 核对为 1 CNY"] }
+                    : undefined,
                 chain: [
                   input.layout.entry,
                   ...input.layout.routes[business].indexes,
@@ -76,6 +81,49 @@ function setup(fail = "") {
 
 const rail = () => within(screen.getByRole("navigation", { name: "业务列表" }));
 const detail = () => within(screen.getByRole("region", { name: "业务配置" }));
+
+it("启用前可核对余额样例，预览不会发起启用请求", async () => {
+  const { fetcher } = setup();
+  await screen.findByLabelText("账本入口");
+  fireEvent.click(rail().getByRole("button", { name: /余额断言/ }));
+  fireEvent.click(screen.getByLabelText("余额断言使用记录模板"));
+  fireEvent.click(screen.getByRole("button", { name: "检查并预览布局" }));
+  const sample = within(await screen.findByLabelText("模板示例的账户变化"));
+  expect(sample.getByText("Assets:Cash 核对为 1 CNY")).toBeInTheDocument();
+  expect(sample.getByText(/仅核对余额，不生成分录/)).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "启用此布局" })).toBeEnabled();
+  expect(fetcher.mock.calls.some(([url]) => url.endsWith("/activate"))).toBe(
+    false,
+  );
+});
+
+it.each([
+  ["余额断言", "balance Assets:Cash", "余额断言", "balance {{account}}"],
+  ["工资奖金", "Income:Salary {{-amount}}", "收入", "{{deposit}} {{amount}}"],
+  [
+    "余额宝收益",
+    "Income:Interest {{-amount}}",
+    "收入",
+    "{{income}} {{-amount}}",
+  ],
+])(
+  "%s 的简式和完整示例都保留业务方向",
+  async (label, simple, formName, full) => {
+    setup();
+    await screen.findByLabelText("账本入口");
+    fireEvent.click(rail().getByRole("button", { name: new RegExp(label) }));
+    fireEvent.click(screen.getByLabelText(label + "使用记录模板"));
+    const source = screen.getByLabelText<HTMLTextAreaElement>(
+      label + "原文模板",
+    );
+    expect(source.value).toContain(simple);
+    fireEvent.click(
+      screen.getByRole("button", { name: `填入完整${formName}表单示例` }),
+    );
+    expect(source.value).toContain(full);
+    expect(source.value).not.toContain("Expenses:Food");
+  },
+);
 
 it("无模板业务展示收入表单或余额原文的实际录入方式", async () => {
   setup();

@@ -132,3 +132,52 @@ it("查询失败、无结果、截断与旧快照均明确反馈", async () => {
   expect(screen.getByText(/账本已变化或校验失败/)).toBeInTheDocument();
   expect(screen.getByRole("cell")).toHaveTextContent("—");
 });
+
+it("跨日入口直接给出全部流水查询，余额示例显示中英文列名", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => ({
+      ok: true,
+      json: async () => ({
+        ...result,
+        columns: ["account", "SUM((position))"],
+        rows: [["Assets:Cash", "1 CNY"]],
+      }),
+    })),
+  );
+  render(<Statistics crossDay />);
+  expect(
+    await screen.findByRole("textbox", { name: "BQL 查询" }),
+  ).toHaveTextContent("ORDER BY date DESC");
+  fireEvent.click(screen.getByRole("button", { name: "账户余额" }));
+  fireEvent.click(screen.getByRole("button", { name: "运行查询" }));
+  expect(
+    await screen.findByRole("columnheader", { name: "账户（account）" }),
+  ).toBeVisible();
+  expect(
+    screen.getByRole("columnheader", { name: "余额（SUM((position))）" }),
+  ).toBeVisible();
+});
+it.each([true, false])(
+  "离开查询时取消未完成请求（成功响应 %s）",
+  async (success) => {
+    let finish!: () => void;
+    let signal: AbortSignal | undefined;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, init: RequestInit) => {
+        signal = init.signal ?? undefined;
+        await new Promise<void>((resolve) => {
+          finish = resolve;
+        });
+        if (!success) throw new Error("disconnected");
+        return { ok: true, json: async () => result };
+      }),
+    );
+    const view = render(<AdvancedQuery revision="r1" />);
+    fireEvent.click(screen.getByRole("button", { name: "运行查询" }));
+    view.unmount();
+    expect(signal?.aborted).toBe(true);
+    await act(async () => finish());
+  },
+);

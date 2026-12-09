@@ -1,6 +1,7 @@
 import { useState } from "react";
 import LayoutDialog from "./LayoutDialog";
 import SyncDialog from "./SyncDialog";
+import RecoveryHelp from "./RecoveryHelp";
 
 /** One settings entry point; editors keep their existing validation and storage. */
 export default function Settings({
@@ -45,6 +46,7 @@ export default function Settings({
       <p className="muted small">
         账本目录、服务监听与访问认证由部署配置管理。
       </p>
+      <RecoveryHelp />
       {editor === "layout" && (
         <LayoutDialog onClose={() => setEditor("")} onChanged={onChanged} />
       )}

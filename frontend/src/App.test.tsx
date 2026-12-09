@@ -10,6 +10,7 @@ import { expect, it, vi } from "vitest";
 import App from "./App";
 import { PENDING_KEY } from "./Editor";
 import { shanghaiToday } from "./format";
+import { refreshSync } from "./syncStatus";
 
 vi.mock("./SyncPanel", () => ({ default: () => null }));
 
@@ -104,6 +105,126 @@ function routing(handler: (url: URL) => Reply, backup: Payload = sync()) {
     return url.pathname === "/api/sync" ? ok(backup) : handler(url);
   });
 }
+
+it("从设置待办直接找到相应产品和原库存操作，再切回另一产品", async () => {
+  const products = [
+    { id: 4, name: "豆奶", location_id: 1, qu_id_stock: 1 },
+    { id: 9, name: "鲜牛奶", location_id: 1, qu_id_stock: 1 },
+  ];
+  const op = {
+    id: "milk-issue",
+    product_id: 9,
+    status: "unknown",
+    needs_review: true,
+    error: "等待核对",
+  };
+  vi.stubGlobal(
+    "fetch",
+    routing((url) => {
+      switch (url.pathname) {
+        case "/api/ledger":
+          return ok(status());
+        case "/api/grocy/config":
+          return ok({ enabled: false, url: "", key_configured: false });
+        case "/api/grocy/bindings":
+          return ok({
+            locked: true,
+            items: [
+              {
+                order_id: "milk-order",
+                item_id: "line",
+                name: "豆奶",
+                product_id: 4,
+              },
+            ],
+            operations: [op],
+          });
+        case "/api/grocy/inventory":
+          return ok({
+            instance_id: "g",
+            currency: "CNY",
+            products,
+            units: [{ id: 1, name: "瓶" }],
+            stock: products.map((p) => ({ product_id: p.id, amount: "1" })),
+            locations: [{ id: 1, name: "冰箱" }],
+            alerts: {},
+          });
+        case "/api/grocy/operations":
+          return ok([op]);
+        case "/api/grocy/products/9":
+        case "/api/grocy/products/4":
+          return ok({ details: {}, entries: [] });
+        default:
+          return ok(view(shanghaiToday()));
+      }
+    }),
+  );
+  render(<App />);
+  async function openBindings() {
+    fireEvent.click(screen.getByRole("button", { name: "设置" }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "查看实例关联与待处理操作" }),
+    );
+  }
+  await openBindings();
+  fireEvent.click(await screen.findByRole("button", { name: "核对这项操作" }));
+  const milk = within(
+    await screen.findByRole("region", { name: "库存操作与批次详情" }),
+  );
+  expect(await milk.findByRole("heading", { name: "鲜牛奶" })).toBeVisible();
+  expect(await milk.findByText("操作编号 milk-issue")).toBeVisible();
+  expect(document.getElementById("stock-op-milk-issue")).toHaveTextContent(
+    "等待核对",
+  );
+  await openBindings();
+  fireEvent.click(await screen.findByRole("button", { name: "查看商品库存" }));
+  const soy = within(
+    await screen.findByRole("region", { name: "库存操作与批次详情" }),
+  );
+  expect(await soy.findByRole("heading", { name: "豆奶" })).toBeVisible();
+  expect(soy.queryByText("操作编号 milk-issue")).toBeNull();
+});
+
+it.each([true, false])(
+  "状态失联时顶栏重试，显示上次成功时间=%s",
+  async (hasHistory) => {
+    let offline = false;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: string) => {
+        const url = new URL(input, "http://local");
+        if (url.pathname === "/api/sync")
+          return offline
+            ? fail("断开连接", 503)
+            : ok(
+                sync({
+                  last_success: hasHistory ? "2026-09-01T00:00:00Z" : null,
+                }),
+              );
+        return url.pathname === "/api/ledger"
+          ? ok(status())
+          : ok(view(shanghaiToday()));
+      }),
+    );
+    render(<App />);
+    const top = await screen.findByRole("button", { name: /已同步/ });
+    offline = true;
+    await act(async () => {
+      await refreshSync();
+    });
+    expect(top).toHaveTextContent("备份状态未知");
+    expect(top).toHaveTextContent(hasHistory ? "最后成功" : "尚无成功时间");
+    fireEvent.click(top);
+    const center = within(
+      await screen.findByRole("dialog", { name: "备份中心" }),
+    );
+    expect(await center.findByText("当前备份状态未知")).toBeVisible();
+    offline = false;
+    fireEvent.click(center.getByRole("button", { name: "重试读取备份状态" }));
+    await waitFor(() => expect(top).toHaveTextContent("已同步"));
+    expect(center.queryByText("当前备份状态未知")).toBeNull();
+  },
+);
 
 it("侧栏进入统计页，账本版本变化刷新统计，返回工作台保留记账日期", async () => {
   let revision = "r1";
@@ -553,6 +674,10 @@ it("修改与删除从流水直接进入编辑器", async () => {
     target: { value: "26.00" },
   });
   fireEvent.click(screen.getByLabelText("关闭编辑"));
+  fireEvent.click(screen.getByRole("button", { name: "放弃填写" }));
+  await waitFor(() =>
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
+  );
   fireEvent.click(screen.getByText("删除"));
   expect(screen.getByText("删除误记记录")).toBeInTheDocument();
   expect(
@@ -763,4 +888,54 @@ it("从工作台完成一笔录入并刷新当日视图", async () => {
   expect(requests[1].request_id).toBe(requests[0].request_id);
   expect(journalCalls).toBeGreaterThanOrEqual(3);
   expect(screen.queryByText(PENDING_NOTICE)).not.toBeInTheDocument();
+});
+
+it("查看记账日的批次草稿后，可从单笔收益直达多日补录", async () => {
+  const key = "beancount-ui.batch.v1.default";
+  localStorage.setItem(
+    key,
+    JSON.stringify({
+      form: { date: "2026-09-30", amount: "1", currency: "CNY" },
+      items: [
+        {
+          business: "ordinary",
+          entry: {
+            date: "2026-09-30",
+            payee: "测试",
+            amount: "1",
+            currency: "CNY",
+          },
+        },
+      ],
+    }),
+  );
+  vi.stubGlobal(
+    "fetch",
+    routing((url) => {
+      if (url.pathname === "/api/ledger") return ok(status());
+      if (url.pathname === "/api/layout")
+        return ok({ version: "v1", layout: { routes: {} } });
+      if (
+        url.pathname.includes("/income/days") ||
+        url.pathname.includes("/templates")
+      )
+        return ok([]);
+      return ok(view(url.searchParams.get("day") ?? ""));
+    }),
+  );
+  render(<App />);
+  await screen.findByText("1 笔草稿");
+  fireEvent.keyDown(window, { key: "b" });
+  expect(
+    await screen.findByRole("heading", { name: "待入账草稿" }),
+  ).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "关闭补记" }));
+  fireEvent.click(screen.getByRole("button", { name: /记一笔/ }));
+  fireEvent.change(screen.getByLabelText("业务类型"), {
+    target: { value: "yuebao" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "按多天补录" }));
+  expect(
+    await screen.findByRole("heading", { name: "余额宝逐日收益补录" }),
+  ).toBeVisible();
 });

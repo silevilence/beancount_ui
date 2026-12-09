@@ -89,7 +89,7 @@ const ACCOUNTS: Journal["accounts"] = [
   { name: "Income:Refund", currencies: ["CNY"] },
 ];
 
-const CONFIRM = "我已确认关联交易及负债 / 付款语义";
+const CONFIRM = /我已从|我已收到|我确认待付款减少/;
 const SUBMIT = "将处理加入草稿";
 
 it("已付款订单直接进入退款，切换原订单清空账户与备注", async () => {
@@ -217,7 +217,7 @@ it("settle：deferred 订单金额默认未结清，账户必填并可加入草�
   fireEvent.change(screen.getByLabelText("实际付款 / 收款账户"), {
     target: { value: "Assets:Cash" },
   });
-  fireEvent.click(screen.getByLabelText(CONFIRM));
+  fireEvent.click(screen.getByLabelText("我已从 Assets:Cash 付款 268.00 CNY"));
   expect(submit).toBeEnabled();
   fireEvent.click(submit);
   expect(onAdd).toHaveBeenCalledWith({
@@ -252,7 +252,7 @@ it("refund_unpaid：不选账户，入草稿时用原订单账户", async () => 
     screen.queryByLabelText("实际付款 / 收款账户"),
   ).not.toBeInTheDocument();
   expect(screen.getByLabelText("原费用类别")).toHaveValue("Expenses:Food");
-  fireEvent.click(screen.getByLabelText(CONFIRM));
+  fireEvent.click(screen.getByLabelText("我确认待付款减少 88.50 CNY"));
   fireEvent.click(screen.getByRole("button", { name: SUBMIT }));
   expect(onAdd.mock.calls[0][0]).toEqual({
     business: "ordinary",
@@ -287,7 +287,9 @@ it("refund_paid：按已付款订单处理，可冲回类别进入 payload", asy
     target: { value: "Expenses:Accessory" },
   });
   expect(screen.getByText(/可冲回 120\.00 CNY/)).toBeInTheDocument();
-  fireEvent.click(screen.getByLabelText(CONFIRM));
+  fireEvent.click(
+    screen.getByLabelText("我已收到 120.00 CNY 退款，退回 Assets:Bank"),
+  );
   fireEvent.click(screen.getByRole("button", { name: SUBMIT }));
   expect(onAdd.mock.calls[0][0]).toEqual({
     business: "ordinary",

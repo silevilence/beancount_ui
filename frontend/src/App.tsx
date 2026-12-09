@@ -14,10 +14,11 @@ import SyncPanel from "./SyncPanel";
 import Statistics from "./Statistics";
 import Settings from "./Settings";
 import GrocySettings from "./GrocySettings";
-import Inventory from "./Inventory";
+import Inventory, { type InventoryData } from "./Inventory";
 import OrderPage from "./OrderPage";
-import { shortagePurchase, type PurchaseItem } from "./PurchaseItems";
+import { blankItem, shortagePurchase, type PurchaseItem } from "./PurchaseItems";
 import {
+  refreshSync,
   syncDetail,
   syncLabel,
   syncTone,
@@ -32,6 +33,7 @@ import {
   dayFull,
   dayRelative,
   money,
+  timeAgo,
   netTotals,
   shanghaiToday,
   shiftDay,
@@ -122,7 +124,22 @@ function countDraft(journal: JournalView): number {
 export default function App() {
   const [page, setPage] = useState("journal");
   const [selectedOrder, setSelectedOrder] = useState<string>();
+  const [inventoryTarget, setInventoryTarget] = useState<{productId?: number; stockId?: string; locationId?: number}>({});
+  function openProduct(productId?: number, stockId?: string, locationId?: number) {
+    setInventoryTarget({productId, stockId, locationId});
+    setPage("inventory");
+  }
+  function openOrder(id: string) {
+    setSelectedOrder(id);
+    setPage("orders");
+  }
+  const [selectedInventoryOperation, setSelectedInventoryOperation] = useState<string>();
+  useEffect(() => {
+    if (page !== "inventory") setSelectedInventoryOperation(undefined);
+  }, [page]);
   const [batch, setBatch] = useState(false);
+  const [batchTask, setBatchTask] = useState<"income">();
+  const [crossDay, setCrossDay] = useState(false);
   const [ledger, setLedger] = useState<LedgerStatus>();
   const [journal, setJournal] = useState<JournalView>();
   const [day, setDay] = useState(shanghaiToday);
@@ -145,6 +162,7 @@ export default function App() {
     row?: Transaction;
     operation: "create" | "edit" | "delete";
     initialPurchase?: PurchaseItem;
+    initialInventory?: InventoryData;
     copyFrom?: Transaction;
   }>();
   const [hasPending, setHasPending] = useState(() => !!readPending());
@@ -253,13 +271,20 @@ export default function App() {
             </small>
           </span>
           <button
-            className={`status-chip backup ${syncTone(sync.status)}`}
-            title="打开备份中心"
-            onClick={() => setBackupOpen({ auto: true })}
+            className={`status-chip backup ${sync.error ? "warn" : syncTone(sync.status)}`}
+            title="打开备份中心（S）"
+            onClick={() => {
+              if (sync.error) void refreshSync();
+              setBackupOpen({ auto: !sync.error });
+            }}
           >
             <span className="dot" />
-            {syncLabel(sync.status)}
-            <small>{syncDetail(sync.status)}</small>
+            {sync.error ? "备份状态未知" : syncLabel(sync.status)}
+            <small>
+              {sync.error
+                ? `点击重试 · ${sync.status?.last_success ? "最后成功 " + timeAgo(sync.status.last_success) : "尚无成功时间"}`
+                : syncDetail(sync.status)}
+            </small>
           </button>
           <span className="clock">
             {updated ? `更新于 ${clockOf(updated)}` : "正在读取…"}
@@ -278,7 +303,7 @@ export default function App() {
           <button
             className="ghost"
             aria-current={page === "statistics" ? "page" : undefined}
-            onClick={() => setPage("statistics")}
+            onClick={() => { setCrossDay(false); setPage("statistics"); }}
           >
             统计图表
           </button>
@@ -295,7 +320,7 @@ export default function App() {
           <button
             className="ghost"
             aria-current={page === "inventory" ? "page" : undefined}
-            onClick={() => setPage("inventory")}
+            onClick={() => { setSelectedInventoryOperation(undefined); openProduct(); }}
           >
             库存管理
           </button>
@@ -313,17 +338,20 @@ export default function App() {
               journal={journal}
               onChanged={refresh}
               initialOrder={selectedOrder}
+              onCreateOrder={canEditRow ? () => setEditor({operation: "create", initialPurchase: blankItem()}) : undefined}
+              onInventory={openProduct}
             />
           ) : page === "inventory" ? (
             <Inventory
+              initialProductId={inventoryTarget.productId}
+              initialStockId={inventoryTarget.stockId}
+              initialLocationId={inventoryTarget.locationId}
+              initialOperation={selectedInventoryOperation}
               onSettings={() => openSettings("")}
-              onOrder={(id) => {
-                setSelectedOrder(id);
-                setPage("orders");
-              }}
+              onOrder={openOrder}
               onPurchase={(product, inventory) => {
                 const item = shortagePurchase(product, inventory);
-                setEditor({ operation: "create", initialPurchase: item });
+                setEditor({ operation: "create", initialPurchase: item, initialInventory: inventory });
               }}
             />
           ) : page === "settings" ? (
@@ -331,10 +359,16 @@ export default function App() {
               key={settingsEditor}
               initialEditor={settingsEditor}
               onChanged={refresh}
-              grocy={<GrocySettings />}
+              grocy={<GrocySettings onProduct={openProduct} onOrder={openOrder} onOperation={(id, productId) => { setSelectedInventoryOperation(id); openProduct(productId); }} />}
             />
           ) : page === "statistics" ? (
-            <Statistics revision={journal?.revision} />
+            <Statistics revision={journal?.revision} crossDay={crossDay} onDay={(date) => {
+                const cleared = { payee: "", narration: "", account: "" };
+                setDay(date);
+                setDraftFilters(cleared);
+                setFilters(cleared);
+                setPage("journal");
+              }} />
           ) : (
             <>
               <section className="daybar">
@@ -380,13 +414,13 @@ export default function App() {
                   </label>
                 </div>
                 <div className="day-actions">
-                  <button className="ghost" onClick={() => void refresh()}>
+                  <button className="ghost" title="刷新账本（R）" onClick={() => void refresh()}>
                     刷新
                   </button>
                   <button
                     className="ghost"
                     disabled={!canEditRow}
-                    title="集中补记、业务面板与模板"
+                    title="集中补记、业务面板与模板（B）"
                     onClick={() => setBatch(true)}
                   >
                     补记工作台
@@ -394,6 +428,7 @@ export default function App() {
                   </button>
                   <button
                     className="cta"
+                    title="记一笔（N）"
                     disabled={!canCreate}
                     onClick={openCreate}
                   >
@@ -502,7 +537,7 @@ export default function App() {
                 <Stat
                   label="当日记录"
                   lines={[]}
-                  value={visible ? `${visible.transactions.length} 笔` : "—"}
+                  value={visible ? `${visible.day_count ?? visible.transactions.length} 笔` : "—"}
                   note={`${dayFull(day)} · 来源含全部包含文件`}
                 />
               </section>
@@ -512,6 +547,7 @@ export default function App() {
                   filters={draftFilters}
                   onFilter={setDraftFilters}
                   searchRef={search}
+                  onCrossDay={() => { setCrossDay(true); setPage("statistics"); }}
                   canEdit={canEditRow}
                   onCopy={(copyFrom) =>
                     setEditor({ operation: "create", copyFrom })
@@ -530,7 +566,7 @@ export default function App() {
                   <section className="panel card">
                     <div className="panel-head">
                       <h2>待记便笺</h2>
-                      <span className="panel-meta">仅本页会话</span>
+                      <span className="panel-meta">刷新或关闭本页会清空</span>
                     </div>
                     <p className="muted">
                       临时记下消费或待核对内容，不计入收支。
@@ -663,22 +699,27 @@ export default function App() {
           journal={journal}
           onOpenOrders={() => {
             setBatch(false);
+            setBatchTask(undefined);
             setPage("orders");
           }}
-          onClose={() => setBatch(false)}
+          initialTask={batchTask}
+          onClose={() => { setBatch(false); setBatchTask(undefined); }}
           onSaved={refresh}
           onEdit={(row) => {
             setBatch(false);
+            setBatchTask(undefined);
             setEditor({ row, operation: "edit" });
           }}
         />
       )}
       {editor && journal && (
         <Editor
+          onIncomeDays={() => { setEditor(undefined); setBatchTask("income"); setBatch(true); }}
           journal={journal}
           row={editor.row}
           operation={editor.operation}
           initialPurchase={editor.initialPurchase}
+          initialInventory={editor.initialInventory}
           copyFrom={editor.copyFrom}
           onSaved={async () => {
             setHasPending(false);

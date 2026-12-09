@@ -97,7 +97,9 @@ export default function Templates({
       setTemplates(next);
       setSaveError("");
     } catch (e) {
-      setSaveError(`模板未保存：${e instanceof ApiError ? e.message : String(e)}`);
+      setSaveError(
+        `模板未保存：${e instanceof ApiError ? e.message : String(e)}`,
+      );
     }
   }
   /** 分类与付款账户不在现有科目里时置空，避免套用失效账户。 */
@@ -136,6 +138,7 @@ export default function Templates({
     <section className="template-panel">
       <div className="work-head">
         <h3>快捷模板</h3>
+        <small>预设与固定组合</small>
         <p>只预填商户、摘要、分类和账户；金额与日期每次确认。</p>
       </div>
       {saveError && <Notice tone="error">{saveError}</Notice>}
@@ -171,7 +174,7 @@ export default function Templates({
         <>
           <div className="work-head">
             <h3>最近常用</h3>
-            <p>依据近期有效交易推荐；点击即套用同样的商户、摘要与分类。</p>
+            <p>历史推荐来自近期有效交易；点击即套用同样的商户、摘要与分类。</p>
           </div>
           {recent.length ? (
             <Toolbar>

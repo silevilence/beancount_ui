@@ -179,32 +179,56 @@ export function magnitudes(
 }
 
 /** 消费按费用净额、收入按收入账户净额展示，避免预算权益或负折扣重复计数。 */
-export function transactionTotals(
-  kind: string,
-  postings: { account: string; amount: string; currency: string }[],
-): AmountLine[] {
-  if (kind === "还款") {
-    return sumByCurrency(
-      postings.filter((p) => p.account.startsWith("Liabilities:")),
-    );
-  }
+type AmountPosting = { account: string; amount: string; currency: string };
+
+export function transactionSummary(kind: string, postings: AmountPosting[]) {
+  if (kind === "还款")
+    return {
+      label: "还款",
+      lines: sumByCurrency(
+        postings.filter((p) => p.account.startsWith("Liabilities:")),
+      ),
+    };
   if (kind === "消费" || kind === "收入") {
-    const prefix = kind === "消费" ? "Expenses:" : "Income:";
-    return sumByCurrency(
+    const income = kind === "收入";
+    const prefix = income ? "Income:" : "Expenses:";
+    const lines = sumByCurrency(
       postings
         .filter((p) => p.account.startsWith(prefix))
         .map((p) => ({
           currency: p.currency,
-          amount:
-            kind === "收入"
-              ? p.amount.startsWith("-")
-                ? p.amount.slice(1)
-                : `-${p.amount}`
-              : p.amount,
+          amount: income
+            ? p.amount.startsWith("-")
+              ? p.amount.slice(1)
+              : `-${p.amount}`
+            : p.amount,
         })),
     );
+    return { label: income ? "收入" : "支出", lines };
   }
-  return magnitudes(postings.filter((p) => !p.account.startsWith("Equity:")));
+  const accounts = postings.filter((p) => !p.account.startsWith("Equity:"));
+  const outgoing = accounts.filter((p) => signedTone(p.amount) === "neg");
+  if (outgoing.length)
+    return {
+      label: "转出",
+      lines: sumByCurrency(
+        outgoing.map((p) => ({
+          currency: p.currency,
+          amount: p.amount.slice(1),
+        })),
+      ),
+    };
+  return {
+    label: kind === "转账 / 还款" ? "转入" : "金额",
+    lines: magnitudes(accounts),
+  };
+}
+
+export function transactionTotals(
+  kind: string,
+  postings: AmountPosting[],
+): AmountLine[] {
+  return transactionSummary(kind, postings).lines;
 }
 
 const KIND_TONE: Record<string, "expense" | "income" | "transfer"> = {

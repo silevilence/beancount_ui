@@ -432,3 +432,51 @@ it("轮询刷新账本，保留自定义日期，失败后继续轮询", async (
     vi.useRealTimers();
   }
 });
+
+it("图表与高级查询之间往返保留日期、文字条件与查询草稿", async () => {
+  vi.stubGlobal(
+    "fetch",
+    routing(() => ok(report())),
+  );
+  render(<Statistics />);
+  fireEvent.click(screen.getByRole("button", { name: "今年" }));
+  fireEvent.change(screen.getByLabelText("商家匹配"), {
+    target: { value: "例店" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "应用筛选" }));
+  fireEvent.click(screen.getByRole("button", { name: "高级查询" }));
+  fireEvent.click(await screen.findByRole("button", { name: "账户余额" }));
+  fireEvent.click(screen.getByRole("button", { name: "统计图表" }));
+  expect(screen.getByLabelText("商家匹配")).toHaveValue("例店");
+  expect(screen.getByRole("button", { name: "今年" })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  fireEvent.click(screen.getByRole("button", { name: "高级查询" }));
+  expect(screen.getByRole("textbox", { name: "BQL 查询" })).toHaveTextContent(
+    "BALANCES",
+  );
+});
+
+it("分类下钻后从无商户记录跳到交易当天", async () => {
+  const onDay = vi.fn();
+  vi.stubGlobal(
+    "fetch",
+    routing((url) =>
+      url.pathname.endsWith("details")
+        ? ok({
+            ...details,
+            transactions: [{ ...details.transactions[0], payee: "" }],
+          })
+        : ok(report()),
+    ),
+  );
+  render(<Statistics onDay={onDay} />);
+  const ranking = await screen.findByRole("region", { name: "支出分类" });
+  fireEvent.click(
+    within(ranking).getByRole("button", { name: /Expenses:Food/ }),
+  );
+  await screen.findByText("未填写商户");
+  fireEvent.click(screen.getByRole("button", { name: "去当天流水" }));
+  expect(onDay).toHaveBeenCalledWith("2026-10-02");
+});

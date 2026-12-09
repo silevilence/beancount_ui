@@ -9,11 +9,13 @@ from beancount_ui.layout_config import (
     LayoutInput,
     activate_layout,
     configuration,
+    example_effects,
     preview_layout,
 )
 from beancount_ui.ledger import Ledger, LedgerError, read_files
 from beancount_ui.models import BatchMutation
 from beancount_ui.query import transactions
+from beancount_ui.record_template import RecordTemplate
 from beancount_ui.templates import recommendations
 from beancount_ui.writer import Writer
 from conftest import git
@@ -21,6 +23,38 @@ from fastapi.testclient import TestClient
 from test_orders import process, purchase
 from test_sync import backup, connect
 from test_writer import mutation
+
+
+@pytest.mark.parametrize(
+    ("kind", "source", "expected"),
+    [
+        (
+            "salary",
+            '{{date}} * "工资"\n  Assets:Bank {{amount}} CNY\n  Income:Salary {{-amount}} CNY',
+            ["Assets:Bank +1 CNY", "Income:Salary -1 CNY"],
+        ),
+        (
+            "ordinary",
+            '{{date}} * "午餐"\n  Expenses:Food {{amount}} CNY\n  Assets:Cash',
+            ["Expenses:Food +1 CNY", "Assets:Cash 数量由完整交易推算"],
+        ),
+        ("balance", "{{date}} balance Assets:Cash {{amount}} CNY", ["Assets:Cash 核对为 1 CNY"]),
+    ],
+)
+def test_template_sample_effects_match_directive(kind, source, expected):
+    template = RecordTemplate.model_validate(
+        {
+            "source": source,
+            "fields": {
+                "date": {"type": "date", "label": "日期"},
+                "amount": {"type": "amount", "label": "金额"},
+            },
+        }
+    )
+    assert example_effects(template, kind) == {
+        "kind": "balance" if kind == "balance" else "transaction",
+        "lines": expected,
+    }
 
 
 def custom(entry="main.beancount"):

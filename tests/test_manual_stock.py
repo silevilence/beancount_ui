@@ -2,6 +2,7 @@ from uuid import uuid4
 
 import pytest
 from beancount_ui.grocy import Grocy, GrocyError, GrocyInput
+from beancount_ui.ledger import LedgerError
 from beancount_ui.manual_stock import ManualStock, StockAction
 from beancount_ui.writer import Writer
 
@@ -172,3 +173,29 @@ def test_add_requires_explicit_independent_purchase_and_price(manual):
         service.preview(StockAction(**(body | {"action": "add"})))
     with pytest.raises(ValueError, match="价格"):
         service.preview(StockAction(**(body | {"action": "add", "independent_purchase": True})))
+
+
+def test_cancelling_preview_survives_reopening_and_never_dispatches(manual):
+    service, body, remote = manual
+    request = StockAction(**body)
+    identity = service.preview(request)["id"]
+    assert service.operations.reconcile(identity)["status"] == "draft"
+    assert service.cancel(identity)["evidence"]["cancelled_preview"]
+    reopened = type(service)(service.writer)
+    assert reopened.cancel(identity)["status"] == "cancelled"
+    assert reopened.preview(request)["status"] == "cancelled"
+    with pytest.raises(LedgerError, match="已取消"):
+        reopened.commit(identity)
+    next_request = request.model_copy(update={"request_id": uuid4()})
+    assert reopened.preview(next_request)["status"] == "draft"
+    assert not remote["posts"]
+
+
+def test_ambiguous_commit_cannot_be_cancelled_as_preview(manual):
+    service, body, remote = manual
+    identity = service.preview(StockAction(**body))["id"]
+    remote["lose"] = True
+    assert service.commit(identity)["status"] == "unknown"
+    with pytest.raises(LedgerError, match="已经确认"):
+        service.cancel(identity)
+    assert len(remote["posts"]) == 1

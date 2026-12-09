@@ -18,6 +18,9 @@ const standard: Record<string, TemplateField> = {
   narration: { label: "摘要", type: "text", mode: "input", value: "" },
   category: { label: "分类账户", type: "account", mode: "input", value: "" },
   payment: { label: "付款账户", type: "account", mode: "input", value: "" },
+  account: { label: "核对账户", type: "account", mode: "input", value: "" },
+  deposit: { label: "到账账户", type: "account", mode: "input", value: "" },
+  income: { label: "收入账户", type: "account", mode: "input", value: "" },
   currency: { label: "币种", type: "currency", mode: "fixed", value: "CNY" },
 };
 export const starterTemplate: RecordTemplate = {
@@ -27,6 +30,31 @@ export const starterTemplate: RecordTemplate = {
 };
 const fullFormSource =
   "{{date}} * {{payee}} {{narration}}\n  {{category}} {{amount}} {{currency}}\n  {{payment}} {{-amount}} {{currency}}\n";
+
+function businessExamples(kind: string) {
+  if (kind === "balance") {
+    return {
+      name: "余额断言",
+      simple: {
+        ...starterTemplate,
+        source: "{{date}} balance Assets:Cash {{amount}} CNY\n",
+      },
+      full: "{{date}} balance {{account}} {{amount}} {{currency}}\n",
+    };
+  }
+  if (kind === "salary" || kind === "yuebao") {
+    const salary = kind === "salary";
+    return {
+      name: "收入",
+      simple: {
+        ...starterTemplate,
+        source: `{{date}} * "${salary ? "工资" : "收益"}"\n  ${salary ? "Assets:Bank" : "Assets:Yuebao"} {{amount}} CNY\n  ${salary ? "Income:Salary" : "Income:Interest"} {{-amount}} CNY\n`,
+      },
+      full: "{{date}} * {{payee}} {{narration}}\n  {{deposit}} {{amount}} {{currency}}\n  {{income}} {{-amount}} {{currency}}\n",
+    };
+  }
+  return { name: "消费", simple: starterTemplate, full: fullFormSource };
+}
 
 const FIELD_TYPES: Record<TemplateField["type"], string> = {
   date: "日期",
@@ -94,6 +122,21 @@ export default function TemplateSettings({
   const [renaming, setRenaming] = useState("");
   const [renameValue, setRenameValue] = useState("");
   const [message, setMessage] = useState("");
+  const examples = businessExamples(kind);
+  const insertable =
+    kind === "balance"
+      ? ["date", "amount", "account", "currency"]
+      : defaultEntryMode(kind) === "income"
+        ? [
+            "date",
+            "amount",
+            "payee",
+            "narration",
+            "deposit",
+            "income",
+            "currency",
+          ]
+        : INSERTABLE;
 
   function patch(key: string, changes: Partial<TemplateField>) {
     onChange({
@@ -180,7 +223,7 @@ export default function TemplateSettings({
             checked={!!value}
             onChange={(e) => {
               setMessage("");
-              if (e.target.checked) onChange(memory || starterTemplate);
+              if (e.target.checked) onChange(memory || examples.simple);
               else {
                 setMemory(value || undefined);
                 onChange(null);
@@ -230,7 +273,7 @@ export default function TemplateSettings({
               </label>
               <div className="toolbar">
                 <span className="muted small">插入占位符</span>
-                {INSERTABLE.map((key) => (
+                {insertable.map((key) => (
                   <button
                     key={key}
                     type="button"
@@ -248,15 +291,15 @@ export default function TemplateSettings({
                   type="button"
                   className="ghost small"
                   onClick={() =>
-                    onChange(templateWithSource(fullFormSource, value))
+                    onChange(templateWithSource(examples.full, value))
                   }
                 >
-                  填入完整消费表单示例
+                  填入完整{examples.name}表单示例
                 </button>
                 <button
                   type="button"
                   className="ghost small"
-                  onClick={() => onChange(starterTemplate)}
+                  onClick={() => onChange(examples.simple)}
                 >
                   仅日期与金额
                 </button>
@@ -272,6 +315,7 @@ export default function TemplateSettings({
                 </button>
               </div>
               <p className="muted small">
+                选择示例会替换当前原文，未使用的字段也会移除。「仅日期与金额」会重设字段，请核对示例中的账户和币种。
                 固定内容直接写在原文里；文本字段自动加引号，不要给占位符再加引号。占位符需独立放置，金额取负值用{" "}
                 {"{{-amount}}"}。
               </p>

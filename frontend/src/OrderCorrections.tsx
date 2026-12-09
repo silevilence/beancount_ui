@@ -1,19 +1,97 @@
 import { useActionDialog } from "./useActionDialog";
 import { useState } from "react";
-import type { ManagedOrder } from "./OrderPage";
-import { api, reasonOf } from "./api";
+import type { ManagedOrder, Receipt } from "./OrderPage";
+import { api, ApiError, reasonOf } from "./api";
 import { post } from "./api";
 import { requestId } from "./requestId";
 import { Notice } from "./ui";
-import OperationStatus, { type StockOperation } from "./OperationStatus";
+import OperationStatus, {
+  syncLabels,
+  type StockOperation,
+} from "./OperationStatus";
 import PurchaseItems, { type PurchaseItem } from "./PurchaseItems";
+
+const correctionNames: Record<string, string> = {
+  cancel_remaining: "取消剩余待收",
+  replace_unreceived: "更正商品",
+  void_receipt: "作废收货",
+  return_note: "记录实际退货说明",
+  release: "解除订单管理",
+};
+export function receiptGoods(order: ManagedOrder, receipt: Receipt) {
+  return (receipt.lines ?? [])
+    .map((line) => {
+      const item =
+        receipt.item_snapshots?.[line.item_id] ??
+        order.items.find((i) => i.id === line.item_id);
+      return `${item?.name ?? "原商品"} ${line.quantity} ${item?.unit ?? ""}${line.location_id ? ` · 位置 #${line.location_id}` : ""}`;
+    })
+    .join("、");
+}
+function describeReceipt(order: ManagedOrder, receipt: Receipt) {
+  const goods = receiptGoods(order, receipt);
+  const ops =
+    order.operations?.filter((op) => op.receipt_id === receipt.request_id) ??
+    [];
+  return [
+    receipt.received_date,
+    goods,
+    ops.length
+      ? ops.map((op) => syncLabels[op.status] ?? op.status).join("、")
+      : "无关联入库操作",
+    receipt.request_id.slice(0, 8),
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
+function returnTargets(
+  order: ManagedOrder,
+  row: Receipt | undefined,
+  ops: StockOperation[],
+) {
+  return (row?.lines ?? []).flatMap((line) => {
+    const item =
+      row?.item_snapshots?.[line.item_id] ??
+      order.items.find((i) => i.id === line.item_id);
+    if (!item?.product_id) return [];
+    const productId = item.product_id;
+    const operation = ops.find(
+      (operation) => operation.item?.id === line.item_id,
+    );
+    const logs = operation?.evidence?.transaction;
+    const stocks = Array.isArray(logs)
+      ? [
+          ...new Set(
+            logs.flatMap((log) =>
+              log?.stock_id && String(log.product_id) === String(productId)
+                ? [String(log.stock_id)]
+                : [],
+            ),
+          ),
+        ]
+      : [];
+    return (stocks.length ? stocks : [undefined]).map((stockId) => ({
+      itemId: line.item_id,
+      productId,
+      stockId,
+      locationId: line.location_id ?? undefined,
+      name: item.name,
+    }));
+  });
+}
 
 export default function OrderCorrections({
   order,
   onChanged,
+  onInventory,
 }: {
   order: ManagedOrder;
-  onChanged: () => Promise<void>;
+  onChanged: (released?: boolean) => Promise<void>;
+  onInventory?: (
+    productId: number,
+    stockId?: string,
+    locationId?: number,
+  ) => void;
 }) {
   const [action, setAction] = useState("cancel_remaining");
   const [item, setItem] = useState("");
@@ -50,14 +128,28 @@ export default function OrderCorrections({
       setBusy(false);
     }
   }
+  const currentItem = order.items.find((i) => i.id === item);
+  const currentReceipt = order.receipts.find((r) => r.request_id === receipt);
+  const needsItem =
+    action === "cancel_remaining" || action === "replace_unreceived";
+  const receiptSummary = currentReceipt
+    ? describeReceipt(order, currentReceipt)
+    : "";
+  const reasonTooShort = reason.trim().length < 3;
+  function confirmation() {
+    if (pending)
+      return `核对原更正「${correctionNames[String(pending.action)] ?? "更正"}」的结果？依据：${pending.reason ?? ""}`;
+    if (action === "cancel_remaining")
+      return `取消 ${currentItem?.name} 剩余 ${currentItem?.remaining} ${currentItem?.unit} 的待收？付款及退款金额保持原记录。`;
+    if (action === "replace_unreceived")
+      return `将 ${currentItem?.name} × ${currentItem?.quantity} ${currentItem?.unit} 更正为 ${replacement[0]?.name} × ${replacement[0]?.quantity} ${replacement[0]?.unit}？分配金额 ${replacement[0]?.allocated_amount ?? "未指定"}，库存关联 ${replacement[0]?.product_id ?? "无"}。`;
+    if (action === "release")
+      return `解除「${order.source.payee ?? ""} · ${order.source.narration ?? ""}」的收货管理？原购买和已作废的收货历史将保留。`;
+    return `${correctionNames[action]}：${receiptSummary}。${action === "void_receipt" ? "将先核对并尝试撤销该批入库，已有后续操作时会停止。" : "将保存说明，实际退回商品需在库存页核对后扣减。"}`;
+  }
   async function submit() {
     if (busy) return;
-    if (
-      !(await confirm(
-        "确认执行所选更正？取消待收不退款；作废实收会先核对并尝试撤销其入库，已有后续操作时会停止。",
-      ))
-    )
-      return;
+    if (!(await confirm(confirmation()))) return;
     setBusy(true);
     setMessage("");
     try {
@@ -101,9 +193,20 @@ export default function OrderCorrections({
       setMessage(result.message);
       localStorage.removeItem(key);
       setPending(null);
-      setInspection(undefined);
-      await onChanged();
+      if (body.action !== "return_note") setInspection(undefined);
+      setItem("");
+      setReplacement([]);
+      setReason("");
+      await onChanged(body.action === "release");
     } catch (e) {
+      if (
+        e instanceof ApiError &&
+        [409, 422].includes(e.status) &&
+        (pending?.action ?? action) !== "void_receipt"
+      ) {
+        localStorage.removeItem(key);
+        setPending(null);
+      }
       setMessage(reasonOf(e));
     } finally {
       setBusy(false);
@@ -147,6 +250,9 @@ export default function OrderCorrections({
             value={action}
             onChange={(e) => {
               setAction(e.target.value);
+              setItem("");
+              setReplacement([]);
+              setReceipt("");
               setInspection(undefined);
             }}
           >
@@ -193,6 +299,7 @@ export default function OrderCorrections({
         )}
         {action === "replace_unreceived" && replacement.length > 0 && (
           <PurchaseItems
+            singleItem
             items={replacement}
             autoCalculate={!pending}
             onChange={setReplacement}
@@ -216,7 +323,7 @@ export default function OrderCorrections({
                   .filter((r) => !r.voided)
                   .map((r) => (
                     <option key={r.request_id} value={r.request_id}>
-                      {r.received_date} · {r.request_id.slice(0, 8)}
+                      {describeReceipt(order, r)}
                     </option>
                   ))}
               </select>
@@ -232,7 +339,24 @@ export default function OrderCorrections({
         )}
         {inspection && (
           <>
+            <p>{receiptSummary}</p>
             <p>{inspection.guidance}</p>
+            {action === "return_note" &&
+              onInventory &&
+              returnTargets(order, currentReceipt, inspection.operations).map(
+                (t) => (
+                  <button
+                    type="button"
+                    key={`${t.itemId}:${t.stockId}:${t.locationId}`}
+                    onClick={() =>
+                      onInventory(t.productId, t.stockId, t.locationId)
+                    }
+                  >
+                    去库存核对 {t.name}
+                    {t.stockId && ` · 批次 ${t.stockId}`}
+                  </button>
+                ),
+              )}
             <OperationStatus
               operations={inspection.operations}
               title="该批次的库存操作"
@@ -246,9 +370,13 @@ export default function OrderCorrections({
             onChange={(e) => setReason(e.target.value)}
           />
         </label>
+        {needsItem && !currentItem && <small>请先选择要更正的商品。</small>}
+        {reasonTooShort && <small>请填写至少 3 个字的更正依据。</small>}
         <button
           disabled={
-            reason.trim().length < 3 ||
+            reasonTooShort ||
+            (needsItem && !currentItem) ||
+            (action === "replace_unreceived" && !replacement[0]?.name.trim()) ||
             (["void_receipt", "return_note"].includes(action) && !inspection)
           }
           onClick={() => void submit()}
@@ -258,7 +386,7 @@ export default function OrderCorrections({
       </fieldset>
       {order.corrections?.map((c, i) => (
         <p key={i}>
-          {c.action} · {c.reason}
+          {correctionNames[c.action] ?? c.action} · {c.reason}
         </p>
       ))}
     </details>

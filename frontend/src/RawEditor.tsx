@@ -30,6 +30,7 @@ export default function RawEditor({
     direction?: "forward" | "backward" | "none";
   } | null>(null);
   const composing = useRef(false);
+  const leaveWithTab = useRef(false);
   const [cursor, setCursor] = useState(0);
   const [open, setOpen] = useState(false);
   const [explicit, setExplicit] = useState(false);
@@ -180,7 +181,10 @@ export default function RawEditor({
             if (e.currentTarget.selectionStart !== e.currentTarget.selectionEnd)
               setOpen(false);
           }}
-          onBlur={() => setOpen(false)}
+          onBlur={() => {
+            leaveWithTab.current = false;
+            setOpen(false);
+          }}
           onCompositionStart={() => {
             composing.current = true;
             setOpen(false);
@@ -200,6 +204,11 @@ export default function RawEditor({
           onKeyDown={(e) => {
             const tab =
               e.key === "Tab" && !e.ctrlKey && !e.metaKey && !e.altKey;
+            if (tab && leaveWithTab.current) {
+              leaveWithTab.current = false;
+              return;
+            }
+            leaveWithTab.current = false;
             if (tab) e.preventDefault();
             if (
               e.nativeEvent.isComposing ||
@@ -237,9 +246,10 @@ export default function RawEditor({
               setExplicit(true);
               setActive(0);
               setCursor(e.currentTarget.selectionStart);
-            } else if (e.key === "Escape" && open) {
+            } else if (e.key === "Escape") {
               e.preventDefault();
               e.stopPropagation();
+              leaveWithTab.current = true;
               setOpen(false);
             } else if (
               result &&
@@ -295,8 +305,8 @@ export default function RawEditor({
       )}
       <small id={`${id}-help`} className="muted">
         输入时显示候选；Ctrl+Space 唤起，↑↓ 选择，Enter 采纳，Esc 关闭。 Tab /
-        Shift+Tab 在行首或选区增减两空格；其他位置 Tab
-        采纳候选，无候选时不移动焦点。
+        Shift+Tab 在行首或选区增减两空格；其他位置 Tab 采纳候选。按 Esc 后按 Tab
+        移到下一控件，或按 Esc 后按 Shift+Tab 返回上一控件。
       </small>
     </div>
   );

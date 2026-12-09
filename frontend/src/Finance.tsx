@@ -3,7 +3,7 @@ import { normalizeAmount } from "./amounts";
 import AccountSelect from "./AccountSelect";
 import { useState } from "react";
 import { ApiError, api, type Journal } from "./api";
-import { businessLabel, decimalSum, money, signedTone } from "./format";
+import { decimalSum, money, signedTone } from "./format";
 import { Empty, Facts, Notice, Segmented, Toolbar, type Fact } from "./ui";
 import type { DraftItem } from "./BatchEditor";
 
@@ -72,25 +72,43 @@ function currencyOptions(accounts: Journal["accounts"]): string[] {
   return options;
 }
 
+const blankForm = {
+  kind: "transfer",
+  account: "",
+  target: "",
+  amount: "",
+  currency: "CNY",
+  fee: "0",
+  fee_account: "",
+  note: "",
+};
+export type FinanceForm = typeof blankForm & {
+  // 核对余额与转账用途不同，保留另一份尚未提交的表单。
+  otherMode?: Omit<typeof blankForm, "kind">;
+};
+
 export default function Finance({
   date,
   accounts,
   onAdd,
+  onDateChange,
+  fixedKind,
+  savedForm,
+  onFormChange,
 }: {
   date: string;
   accounts: Journal["accounts"];
   onAdd: (item: DraftItem) => boolean | void;
+  onDateChange?: (date: string) => void;
+  fixedKind?: "transfer" | "balance";
+  savedForm?: FinanceForm;
+  onFormChange?: (form: FinanceForm) => void;
 }) {
-  const [form, setForm] = useState({
-    kind: "transfer",
-    account: "",
-    target: "",
-    amount: "",
-    currency: "CNY",
-    fee: "0",
-    fee_account: "",
-    note: "",
+  const [localForm, setLocalForm] = useState<FinanceForm>({
+    ...blankForm,
+    kind: fixedKind ?? "transfer",
   });
+  const form = savedForm ?? localForm;
   const [result, setResult] = useState<ComposeResult>();
   const [resultDate, setResultDate] = useState("");
   const [error, setError] = useState("");
@@ -100,18 +118,33 @@ export default function Finance({
   const spec = BUSINESS[form.kind];
   const currencies = currencyOptions(accounts);
 
-  function change(key: keyof typeof form, value: string) {
-    setForm((current) => {
-      const next = { ...current, [key]: value };
-      // 切换业务后对侧账户可能不再合法，避免留下错选。
-      if (key === "kind")
-        next.target = BUSINESS[value].target.some((prefix) =>
-          next.target.startsWith(prefix),
-        )
-          ? next.target
-          : "";
-      return next;
-    });
+  function change(key: keyof typeof blankForm, value: string) {
+    let next = { ...form, [key]: value };
+    if (key === "kind" && (value === "balance") !== (form.kind === "balance")) {
+      const { kind, otherMode, ...currentFields } = form;
+      next = {
+        ...blankForm,
+        account: form.account,
+        currency: form.currency,
+        ...otherMode,
+        kind: value,
+        otherMode: currentFields,
+      };
+    }
+    if (
+      key === "kind" &&
+      !BUSINESS[value].target.some((prefix) => next.target.startsWith(prefix))
+    )
+      next.target = "";
+    if (
+      key === "kind" &&
+      value === "repayment" &&
+      !next.account.startsWith("Assets:")
+    )
+      next.account = "";
+    setError("");
+    if (onFormChange) onFormChange(next);
+    else setLocalForm(next);
     setResult(undefined);
   }
 
@@ -140,11 +173,23 @@ export default function Finance({
     setResult(undefined);
     setError("");
     try {
+      const { otherMode, ...activeFields } = form;
       setResult(
         await api<ComposeResult>("/finance/compose", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ ...form, date }),
+          body: JSON.stringify(
+            form.kind === "balance"
+              ? {
+                  kind: form.kind,
+                  date,
+                  account: form.account,
+                  amount: form.amount,
+                  currency: form.currency,
+                  note: form.note,
+                }
+              : { ...activeFields, date },
+          ),
         }),
       );
       setResultDate(date);
@@ -190,21 +235,27 @@ export default function Finance({
 
   return (
     <section className="file-card">
-      <div className="work-head">
-        <h3>转账、信用账户还款与余额核对</h3>
-        <p>三种业务都只组装分录或核对结果，先落到草稿托盘，不直接写账本。</p>
-      </div>
-      <Segmented
-        label="账户业务"
-        value={form.kind}
-        options={Object.entries(BUSINESS).map(([value, item]) => ({
-          value,
-          label: item.label,
-          hint: item.hint,
-        }))}
-        onChange={(value) => change("kind", value)}
-        disabled={busy}
-      />
+      {!fixedKind && (
+        <>
+          <div className="work-head">
+            <h3>转账、信用账户还款与余额核对</h3>
+            <p>
+              三种业务都只组装分录或核对结果，先落到草稿托盘，不直接写账本。
+            </p>
+          </div>
+          <Segmented
+            label="账户业务"
+            value={form.kind}
+            options={Object.entries(BUSINESS).map(([value, item]) => ({
+              value,
+              label: item.label,
+              hint: item.hint,
+            }))}
+            onChange={(value) => change("kind", value)}
+            disabled={busy}
+          />
+        </>
+      )}
       <p className="muted small">{spec.help}</p>
       {error && <Notice tone="error">{error}</Notice>}
       <form
@@ -215,10 +266,27 @@ export default function Finance({
       >
         <fieldset disabled={busy}>
           <div className="form-grid">
+            {onDateChange && (
+              <label className="field">
+                <span>
+                  {form.kind === "balance"
+                    ? "核对日期（当日开始时）"
+                    : "交易日期"}
+                </span>
+                <input
+                  type="date"
+                  required
+                  value={date}
+                  onChange={(event) => {
+                    if (event.target.value) onDateChange(event.target.value);
+                  }}
+                />
+              </label>
+            )}
             {select(
               "account",
               form.kind === "balance" ? "核对账户" : "转出账户",
-              SOURCE,
+              form.kind === "repayment" ? ["Assets:"] : SOURCE,
             )}
             {form.kind !== "balance" &&
               select("target", "转入 / 还款账户", spec.target)}
@@ -278,7 +346,9 @@ export default function Finance({
           <Toolbar>
             <button className="cta">{spec.button}</button>
             <span className="muted small">
-              金额与币种必填，备注可选，手续费默认 0。
+              {form.kind === "balance"
+                ? "请填写账户、预期余额及其币种。"
+                : "金额与币种必填，备注可选，手续费默认 0。"}
             </span>
           </Toolbar>
         </fieldset>
@@ -286,7 +356,7 @@ export default function Finance({
       {shown ? (
         <section className="result-card">
           <div className="result-head">
-            <strong>{businessLabel(shown.business)}</strong>
+            <strong>{spec.label}</strong>
             <span>{headLine}</span>
           </div>
           <pre className="result-raw">{shown.raw}</pre>
@@ -324,8 +394,14 @@ export default function Finance({
               </p>
             </>
           )}
+          {differenceTone !== "zero" && (
+            <Notice tone="warn">
+              余额不一致，这条断言无法通过校验。请核对日期、预期余额或遗漏的流水后再试。
+            </Notice>
+          )}
           <Toolbar>
             <button
+              disabled={differenceTone !== "zero"}
               type="button"
               className="cta"
               onClick={() => {
@@ -336,10 +412,16 @@ export default function Finance({
                 setResult(undefined);
               }}
             >
-              将核对结果加入草稿
+              {fixedKind
+                ? "预览并校验"
+                : form.kind === "balance"
+                  ? "将核对结果加入草稿"
+                  : `将${spec.label}加入草稿`}
             </button>
             <span className="muted small">
-              先在草稿托盘核对原文，再统一提交。
+              {fixedKind
+                ? "下一步核对写入本地账本的内容。"
+                : "先在草稿托盘核对原文，再统一提交。"}
             </span>
           </Toolbar>
         </section>
@@ -347,7 +429,9 @@ export default function Finance({
         <Empty>
           {form.kind === "balance"
             ? "填写核对账户与预期余额后点「核对差额」，这里会列出账面实际与差额。"
-            : "填写账户与金额后点「生成分录」，可先在草稿托盘中核对原文。"}
+            : fixedKind
+              ? "填写账户与金额后点「生成分录」，核对后即可预览。"
+              : "填写账户与金额后点「生成分录」，可先在草稿托盘中核对原文。"}
         </Empty>
       )}
     </section>

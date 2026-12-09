@@ -21,7 +21,7 @@ def test_paid_receipt_creates_no_ledger_entry(ledger):
     request = receipt(order)
     before = ledger.refresh().revision
     preview = service.preview(request)
-    assert preview["financial"] is None
+    assert preview["financial"] is None and preview["settlement_summary"] is None
     result = service.commit(preview["request_id"])
     assert result["receipt_saved"] and result["settlement_status"] == "none"
     service.commit(preview["request_id"])
@@ -39,6 +39,8 @@ def test_receipt_product_defaults_and_named_location(ledger, linked_purchase, da
     writer.commit(writer.preview(purchase_request)["request_id"])
     p = ReceiptFlow(writer).preview(receipt(Fulfillment(writer).list()[0]))
     assert p["actions"][0]["best_before_date"] == expected
+    assert p["actions"][0]["stock_unit"] == "瓶"
+    assert p["actions"][0]["remaining_after"] == "1"
     assert p["actions"][0]["location_id"] == 2
     assert p["actions"][0]["location_name"] == "储物间"
 
@@ -64,6 +66,12 @@ def test_receive_and_settle_then_retry_never_duplicates(ledger):
         "settlement": {"date": "2026-09-30", "amount": "100", "account": "Assets:Cash"}
     }
     p = service.preview(ReceiptInput.model_validate(request))
+    assert p["settlement_summary"] == {
+        "amount": "100",
+        "account": "Assets:Cash",
+        "currency": "CNY",
+        "unpaid_after": "0",
+    }
     result = service.commit(p["request_id"])
     assert result["settlement_status"] == "done"
     after = ledger.refresh().revision

@@ -60,6 +60,7 @@ export interface Transaction {
   note: string;
 }
 export interface Journal {
+  day_count?: number;
   completions?: EntryCompletions;
   identity?: string;
   date: string;

@@ -128,6 +128,7 @@ class Fulfillment:
                 source = live or doc["source"]
                 operations = [
                     {
+                        **json.loads(o["document"]),
                         "id": o["id"],
                         "status": o["status"],
                         "error": o["error"],
@@ -240,7 +241,7 @@ class Fulfillment:
                     "needs_review": o["status"] not in SETTLED_STATUSES,
                 }
                 for o in StockOperations(self.writer).list()
-                if o["instance_id"] == instance
+                if o["instance_id"] == instance and o["status"] != "draft"
             ]
             return {
                 "locked": (self.writer.state / "grocy-bindings.locked").exists(),
@@ -263,9 +264,20 @@ class Fulfillment:
                 line = result.setdefault(
                     key, {"pending": Decimal(0), "received_unsynced": Decimal(0), "order_ids": []}
                 )
-                line["pending"] += Decimal(item["remaining"]) * Decimal(item["factor"])
+                pending = Decimal(item["remaining"]) * Decimal(item["factor"])
+                line["pending"] += pending
+                by_order = line.setdefault("order_pending", {})
+                by_order[order["id"]] = str(Decimal(by_order.get(order["id"], "0")) + pending)
                 if order["id"] not in line["order_ids"]:
                     line["order_ids"].append(order["id"])
+                    source = order["source"]
+                    line.setdefault("order_labels", {})[order["id"]] = " · ".join(
+                        str(value)
+                        for value in (
+                            source.get("date"), source.get("payee") or source.get("narration")
+                        )
+                        if value
+                    )
             receipts = {r["request_id"] for r in order["receipts"] if not r.get("voided")}
             for op in operations:
                 key = str(op["product_id"])

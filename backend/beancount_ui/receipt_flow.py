@@ -45,13 +45,19 @@ class ReceiptFlow:
                 raise LedgerError("收货商品不能重复")
             prepared = request.model_dump(mode="json")
             config = Grocy(self.writer.state).read()
-            if any(i["product_id"] for i in doc["items"]):
+            received_ids = {line["item_id"] for line in prepared["lines"]}
+            if any(i["product_id"] and i["id"] in received_ids for i in doc["items"]):
                 options = options or Grocy(self.writer.state).receipt_options()
             actions = []
             for line in prepared["lines"]:
                 item = next((i for i in doc["items"] if i["id"] == line["item_id"]), None)
-                if not item or Decimal(line["quantity"]) > Decimal(item["remaining"]):
-                    raise LedgerError("收货数量超过剩余待收数量")
+                if not item:
+                    raise LedgerError("本次收货包含已不存在的商品，请重新选择")
+                if Decimal(line["quantity"]) > Decimal(item["remaining"]):
+                    raise LedgerError(
+                        f"{item['name']}：收货数量超过剩余待收数量"
+                        f"（本次 {line['quantity']}，剩余 {item['remaining']} {item['unit']}）"
+                    )
                 if item["product_id"]:
                     if item["instance_id"] != config["instance_id"]:
                         raise LedgerError("Grocy 实例不一致，需先核对关联")
@@ -102,6 +108,10 @@ class ReceiptFlow:
                         "quantity": line["quantity"],
                         "unit": item["unit"],
                         "stock_amount": str(Decimal(line["quantity"]) * Decimal(item["factor"])),
+                        "stock_unit": item.get("stock_unit"),
+                        "remaining_after": str(
+                            Decimal(item["remaining"]) - Decimal(line["quantity"])
+                        ),
                         "product_id": item["product_id"],
                         "currency": item["currency"],
                         "location_name": location["name"] if item["product_id"] else None,
@@ -143,6 +153,18 @@ class ReceiptFlow:
                 },
                 "request_id": identity,
                 "received_date": str(request.received_date),
+                "settlement_summary": (
+                    {
+                        "amount": str(request.settlement.amount),
+                        "currency": doc["source"]["currency"],
+                        "account": request.settlement.account,
+                        "unpaid_after": str(
+                            Decimal(doc["source"]["unpaid"]) - request.settlement.amount
+                        ),
+                    }
+                    if request.settlement
+                    else None
+                ),
                 "actions": actions,
                 "financial": financial,
                 "receipt_saved": False,
@@ -177,8 +199,13 @@ class ReceiptFlow:
                 raise LedgerError("收货预览后商品关联已更正，请重新预览")
             for line in request.lines:
                 item = next((i for i in order["items"] if i["id"] == str(line.item_id)), None)
-                if not item or line.quantity > Decimal(item["remaining"]):
-                    raise LedgerError("收货数量超过剩余待收数量")
+                if not item:
+                    raise LedgerError("商品已变更，请重新预览收货")
+                if line.quantity > Decimal(item["remaining"]):
+                    raise LedgerError(
+                        f"{order['source']['payee']} · {item['name']}：收货数量超过剩余待收数量"
+                        f"（本次 {line.quantity}，剩余 {item['remaining']} {item['unit']}）"
+                    )
             if (
                 order["source"]["mode"] == "deferred"
                 and Decimal(order["source"]["unpaid"]) > 0

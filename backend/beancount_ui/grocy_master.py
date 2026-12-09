@@ -129,9 +129,16 @@ class MasterData:
                 )
                 result = {"status": "done", "response": response, "message": "Grocy 资料已保存"}
             except GrocyError as exc:
+                referenced = request.delete and "foreign key constraint failed" in str(exc).lower()
                 result = {
-                    "status": "unknown",
-                    "message": str(exc) + "；请刷新核对。删除受库存、历史及其他资料引用限制。",
+                    "status": "rejected" if exc.unsent or referenced else "unknown",
+                    "message": (
+                        "这项资料仍被其他记录引用。请核对相关记录后再删除。"
+                        if referenced
+                        else str(exc) + "。资料修改未发送，可以修正后再试。"
+                        if exc.unsent
+                        else str(exc) + "；请刷新并核对原记录。"
+                    ),
                 }
             with self.writer.database() as db:
                 db.execute(
