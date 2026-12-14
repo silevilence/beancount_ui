@@ -1,6 +1,6 @@
 """Manual inventory actions: explicit preview, stock units, no accounting side effects."""
 
-from datetime import date
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import Literal
 from uuid import UUID
@@ -156,7 +156,7 @@ class ManualStock:
                 enqueue(db, doc, "draft")
             return self.operations.get(identity)
 
-    def cancel(self, identity):
+    def cancel(self, identity, *, confirmed_preview_only=False):
         # Serialize against both a preview still being prepared and its confirmation.
         with self.operations.operation_lock(identity), self.writer.guard():
             with self.writer.database() as db:
@@ -170,6 +170,19 @@ class ManualStock:
                 raise LedgerError("只能取消手动库存预览")
             if op["status"] == "cancelled":
                 return op
+            if op.get("can_cancel_restored_preview"):
+                if not confirmed_preview_only:
+                    raise LedgerError("这是重启前的记录，请确认是否只预览过")
+                # Only purchases carry a searchable operation ID in Grocy.
+                if op["action"] == "add":
+                    with self.grocy.lock:
+                        if self.operations.logs("note", op["payload"]["note"], op["instance_id"]):
+                            raise LedgerError("已查到相关库存日志，请先核对原操作")
+                return self.operations.record(
+                    identity,
+                    "cancelled",
+                    op["evidence"] | {"cancelled_preview": True, "confirmed_preview_only": True},
+                )
             if op["status"] != "draft":
                 raise LedgerError("该操作已经确认，请查看原操作结果")
             return self.operations.record(identity, "cancelled", {"cancelled_preview": True})
@@ -182,7 +195,14 @@ class ManualStock:
             if op["status"] == "cancelled":
                 raise LedgerError("该操作已取消，请重新预览")
             if op["status"] == "draft":
-                self.operations.record(identity, "pending")
+                # Save confirmation atomically, even if dispatch is interrupted before send().
+                with self.writer.database() as db:
+                    db.execute(
+                        "UPDATE inventory_operations SET status='pending', "
+                        "document=json_set(document, '$.confirmed_at', ?) "
+                        "WHERE id=? AND status='draft'",
+                        (datetime.now(UTC).isoformat(), identity),
+                    )
         result = self.operations.send(identity)
         return (
             self.operations.reconcile(identity)

@@ -27,6 +27,7 @@ export default function StockActionEditor({
   data,
   entries,
   onChanged,
+  onPreviewCancelled,
   onLockChange,
   history,
   batchAction,
@@ -41,6 +42,7 @@ export default function StockActionEditor({
   entries: StockEntry[];
   history?: StockOperation[];
   onChanged: () => Promise<void>;
+  onPreviewCancelled?: (operation: StockOperation) => void;
   onLockChange?: (locked: boolean) => void;
 }) {
   const key = `beancount-ui.stock.pending.${data.instance_id}.${product.id}`;
@@ -55,29 +57,45 @@ export default function StockActionEditor({
       return null;
     }
   });
+  const saved = pending?.body;
   const [action, setAction] = useState(() =>
-    initialStockId || initialLocationId || entries.some((e) => Number(e.amount) > 0)
-      ? "consume"
-      : "add",
+    saved
+      ? String(saved.action)
+      : initialStockId ||
+          initialLocationId ||
+          entries.some((e) => Number(e.amount) > 0)
+        ? "consume"
+        : "add",
   );
-  const [amount, setAmount] = useState(() => defaultAmount(product, action));
-  const [stockId, setStockId] = useState(initialStockId ?? "");
+  const [amount, setAmount] = useState(() =>
+    String(saved?.amount ?? defaultAmount(product, action)),
+  );
+  const [stockId, setStockId] = useState(
+    String(saved?.stock_id ?? initialStockId ?? ""),
+  );
   // Empty means automatic; only an explicit user choice pins the source location.
   const [location, setLocation] = useState(
     String(
-      initialLocationId ??
+      saved?.location_id ??
+        initialLocationId ??
         entries.find((e) => e.stock_id === initialStockId)?.location_id ??
         "",
     ),
   );
-  const [target, setTarget] = useState("");
-  const [price, setPrice] = useState("");
-  const [date, setDate] = useState(shanghaiToday);
+  const [target, setTarget] = useState(String(saved?.target_location_id ?? ""));
+  const [price, setPrice] = useState(String(saved?.price ?? ""));
+  const [date, setDate] = useState(() =>
+    String(saved?.purchased_date ?? shanghaiToday()),
+  );
   // Undefined follows product defaults; an explicit value (including blank) is manual.
-  const [manualExpiry, setManualExpiry] = useState<string>();
+  const [manualExpiry, setManualExpiry] = useState<string | undefined>(
+    saved?.best_before_date ? String(saved.best_before_date) : undefined,
+  );
   const expiry =
     manualExpiry ?? expiryDate(date, product.default_best_before_days);
-  const [independent, setIndependent] = useState(false);
+  const [independent, setIndependent] = useState(
+    saved?.independent_purchase === true,
+  );
   const [busy, setBusy] = useState(false);
   const running = useRef(false);
   const locked = busy || Boolean(pending);
@@ -86,7 +104,22 @@ export default function StockActionEditor({
     return () => onLockChange?.(false);
   }, [locked, onLockChange]);
   const [error, setError] = useState("");
+  const [cancelled, setCancelled] = useState(false);
   const [result, setResult] = useState<StockOperation>();
+  const pendingId = pending?.preview?.id ?? saved?.request_id;
+  const previous = history?.find((o) => o.id === pendingId);
+  const known =
+    previous && previous.status !== "draft" ? previous : pending?.preview;
+  const restored = known?.can_cancel_restored_preview && !pending?.uncertain;
+  useEffect(() => {
+    // A different tab or the history panel may already have closed this preview.
+    if (busy || !pending || !known || known.status === "draft" || restored)
+      return;
+    persist(null);
+    setError("");
+    if (known.evidence?.cancelled_preview) setCancelled(true);
+    else setResult(known);
+  }, [busy, pending, known, restored]);
   useEffect(() => {
     if (!batchAction || pending || running.current) return;
     setAction(batchAction.action);
@@ -168,6 +201,7 @@ export default function StockActionEditor({
     running.current = true;
     setBusy(true);
     setError("");
+    setCancelled(false);
     try {
       await fn();
     } catch (e) {
@@ -212,10 +246,29 @@ export default function StockActionEditor({
       }
       if (previewResult.status === "cancelled") {
         persist(null);
+        onPreviewCancelled?.(previewResult);
         setError("此预览已取消，请重新填写");
         return;
       }
       persist({ body, preview: previewResult, uncertain: pending?.uncertain });
+    });
+  }
+  async function cancelPreview() {
+    await run(async () => {
+      let closed: StockOperation;
+      try {
+        closed = await post<StockOperation>("/grocy/manual/cancel", {
+          request_id: pendingId,
+          ...(restored && { confirmed_preview_only: true }),
+        });
+      } catch (e) {
+        // The server may have restarted while this preview was on screen.
+        if (e instanceof ApiError && e.status === 409) await onChanged();
+        throw e;
+      }
+      persist(null);
+      setCancelled(true);
+      onPreviewCancelled?.(closed);
     });
   }
   return (
@@ -225,6 +278,7 @@ export default function StockActionEditor({
         使用库存单位；不会生成 Beancount 账务。订单采购请在订单页确认收货。
       </p>
       {error && <Notice tone="error">{error}</Notice>}
+      {cancelled && <p role="status">预览已取消，可直接修改后重新预览。</p>}
       {result && history?.some((op) => op.id === result.id) ? (
         <a href={"#stock-op-" + result.id}>查看本次库存操作</a>
       ) : (
@@ -504,16 +558,24 @@ export default function StockActionEditor({
               {String(pending.body.currency)}
             </p>
           )}
-          <p>确认后只执行一次。结果未知时先核对，不自动重发。</p>
+          {restored ? (
+            <p>
+              旧记录可能来自备份。仅在确定从未确认这笔操作时取消。取消不会撤销已有库存变动。
+            </p>
+          ) : (
+            <p>确认后只执行一次。结果未知时先核对，不自动重发。</p>
+          )}
           <div className="toolbar">
-            <button
-              disabled={busy}
-              className="ghost"
-              onClick={() => void preview()}
-            >
-              恢复原预览
-            </button>
-            {pending.preview && (
+            {!restored && (
+              <button
+                disabled={busy}
+                className="ghost"
+                onClick={() => void preview()}
+              >
+                恢复原预览
+              </button>
+            )}
+            {pending.preview && !restored && (
               <button
                 disabled={busy}
                 onClick={() =>
@@ -532,21 +594,13 @@ export default function StockActionEditor({
                 确认库存操作
               </button>
             )}
-            {pending.preview && !pending.uncertain && (
+            {(pending.preview || restored) && !pending.uncertain && (
               <button
                 className="ghost"
                 disabled={busy}
-                onClick={() =>
-                  void run(async () => {
-                    await post("/grocy/manual/cancel", {
-                      request_id:
-                        pending.preview?.id ?? pending.body.request_id,
-                    });
-                    persist(null);
-                  })
-                }
+                onClick={() => void cancelPreview()}
               >
-                取消库存预览
+                {restored ? "我只预览过，取消这笔" : "取消库存预览"}
               </button>
             )}
           </div>

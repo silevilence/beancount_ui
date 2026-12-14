@@ -30,6 +30,79 @@ function setup(status = "unknown", failure = false) {
   );
   return { fetch, changed };
 }
+it("旧预览只有明确确认未执行后才能关闭，无需填写核对依据", async () => {
+  const fetch = vi.fn(async (_path: string, _init: RequestInit) => ({
+    ok: true,
+    json: async () => ({ id: "old", status: "cancelled" }),
+  }));
+  vi.stubGlobal("fetch", fetch);
+  const changed = vi.fn(async () => {});
+  render(
+    <OperationStatus
+      operations={[
+        {
+          id: "old",
+          status: "unknown",
+          error: "",
+          can_cancel_restored_preview: true,
+        },
+      ]}
+      onChanged={changed}
+    />,
+  );
+  fireEvent.click(screen.getByRole("button", { name: "取消旧预览" }));
+  fireEvent.click(screen.getByRole("button", { name: "取消" }));
+  expect(fetch).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "取消旧预览" }));
+  expect(screen.queryByLabelText("核对依据")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "我只预览过，取消这笔" }));
+  await waitFor(() => expect(changed).toHaveBeenCalledTimes(1));
+  expect(fetch.mock.calls[0][0]).toBe("/api/grocy/manual/cancel");
+  expect(JSON.parse(String(fetch.mock.calls[0][1].body))).toEqual({
+    request_id: "old",
+    confirmed_preview_only: true,
+  });
+});
+
+it("同步记录优先显示远端操作时间，缺失时明确区分提交时间、购买日期与核对时间", () => {
+  const op = {
+    status: "success",
+    error: "",
+    confirmed_at: "2026-12-10T18:10:00Z",
+  };
+  render(
+    <OperationStatus
+      operations={[
+        {
+          ...op,
+          id: "a",
+          payload: { purchased_date: "2026-12-01" },
+          evidence: {
+            transaction: [{ row_created_timestamp: "2026-12-10 23:58:00" }],
+            checked_at: 1780000000,
+          },
+        },
+        {
+          ...op,
+          id: "b",
+          evidence: { response: [{ transaction_date: "2026-12-12 12:00:00" }] },
+        },
+        { ...op, id: "c", status: "unknown" },
+        {
+          id: "d",
+          status: "unknown",
+          error: "",
+          evidence: { checked_at: 1780000000 },
+        },
+      ]}
+    />,
+  );
+  expect(screen.getByText("操作日期：2026-12-10 23:58:00")).toBeVisible();
+  expect(screen.getByText("操作日期：2026-12-12 12:00:00")).toBeVisible();
+  expect(screen.getByText(/购买日期 2026-12-01/)).toBeVisible();
+  expect(screen.getByText(/提交时间：2026.12.11 02:10:00/)).toBeVisible();
+  expect(screen.getByText("操作日期未知")).toBeVisible();
+});
 it("核对只读取，显示错误后仍可重试", async () => {
   const { fetch } = setup("conflict", true);
   fireEvent.click(screen.getByText("核对最新日志与库存"));

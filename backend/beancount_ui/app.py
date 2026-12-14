@@ -15,7 +15,7 @@ from fastapi.openapi.docs import (
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from filelock import Timeout
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictBool
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from .access import Access
@@ -44,6 +44,10 @@ from .stock_operations import StockOperations, StockReconciler
 from .sync import BackupInput, ConnectInput, Sync
 from .templates import recommendations
 from .writer import Writer
+
+
+class CancelStockPreviewInput(CommitInput):
+    confirmed_preview_only: StrictBool = False
 
 
 class RetryStockInput(BaseModel):
@@ -177,8 +181,10 @@ def create_app(settings: Settings | None = None, access: Access | None = None):
         return ManualStock(get_writer()).preview(request)
 
     @app.post("/api/grocy/manual/cancel")
-    def manual_stock_cancel(request: CommitInput):
-        return ManualStock(get_writer()).cancel(str(request.request_id))
+    def manual_stock_cancel(request: CancelStockPreviewInput):
+        return ManualStock(get_writer()).cancel(
+            str(request.request_id), confirmed_preview_only=request.confirmed_preview_only
+        )
 
     @app.post("/api/grocy/manual/commit")
     def manual_stock_commit(request: CommitInput):

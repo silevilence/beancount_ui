@@ -27,6 +27,10 @@ it("产品日志可翻页、刷新并展开完整字段，切换产品从首页�
   vi.stubGlobal("fetch", fetcher);
   const view = render(<StockLog product={{ id: 1, name: "牛奶" }} />);
   await screen.findByText("已撤销");
+  expect(screen.getByRole("columnheader", { name: "操作日期" })).toBeVisible();
+  expect(
+    screen.getByRole("cell", { name: "2026-11-01 12:00:00 #5" }),
+  ).toBeVisible();
   expect(fetcher.mock.calls.at(-1)![0]).toContain("product_id=1");
   expect(screen.getByRole("cell", { name: "0.12345678" })).toBeInTheDocument();
   fireEvent.click(screen.getByText("完整字段 #5"));
@@ -88,6 +92,7 @@ it("日志错误可重试，空结果与未知动作仍可查看", async () => {
     screen.getByRole("heading", { name: "面包 · 库存日志" }),
   ).toBeInTheDocument();
   expect(screen.getByText("撤销记录 #4")).toBeInTheDocument();
+  expect(screen.getByText("日期未知")).toBeVisible();
 });
 
 it("同一事务同一批次的两种转移写法显示双方位置；没有对应流水时只显示已知位置", async () => {
@@ -97,6 +102,8 @@ it("同一事务同一批次的两种转移写法显示双方位置；没有对�
       transaction_id: "abc",
       stock_id: "a",
       transaction_type: "transfer_to",
+      row_created_timestamp: "2026-12-08 23:59:59",
+      purchased_date: "2026-11-01",
       amount: "1",
       location_id: 2,
     },
@@ -139,6 +146,9 @@ it("同一事务同一批次的两种转移写法显示双方位置；没有对�
     />,
   );
   expect(await screen.findAllByText(/橱柜 → 桌面/)).toHaveLength(2);
+  expect(
+    screen.getByRole("cell", { name: "2026-12-08 23:59:59 #3" }),
+  ).toBeVisible();
   expect(screen.getByRole("cell", { name: "7 a" })).toBeVisible();
   expect(screen.getAllByRole("cell", { name: "-1 罐" })).toHaveLength(2);
 });

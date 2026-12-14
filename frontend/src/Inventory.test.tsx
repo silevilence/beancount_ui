@@ -401,6 +401,73 @@ it("从异常操作打开指定产品，重试历史、按批转移并切回独�
   ).not.toBeInTheDocument();
 });
 
+it("在预览里取消后，同一笔旧记录立即从库存同步消失，其他操作保留", async () => {
+  const body = {
+    request_id: "old",
+    action: "consume",
+    amount: "3",
+    location_id: 1,
+  };
+  localStorage.setItem(
+    "beancount-ui.stock.pending.test.1",
+    JSON.stringify({
+      body,
+      preview: { id: "old", status: "draft" },
+    }),
+  );
+  const old = {
+    id: "old",
+    product_id: 1,
+    status: "unknown",
+    can_cancel_restored_preview: true,
+  };
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (path: string) => ({
+      ok: true,
+      json: async () => {
+        if (path.endsWith("/operations"))
+          return [old, { id: "other", product_id: 1, status: "success" }];
+        if (path.endsWith("/manual/cancel"))
+          return {
+            ...old,
+            status: "cancelled",
+            evidence: { cancelled_preview: true },
+          };
+        if (path.endsWith("/products/1"))
+          return {
+            entries: [
+              {
+                id: 1,
+                stock_id: "batch",
+                amount: "5",
+                location_id: 1,
+                open: 0,
+              },
+            ],
+          };
+        return {
+          instance_id: "test",
+          products: [{ id: 1, name: "红茶", location_id: 1, qu_id_stock: 1 }],
+          stock: [{ product_id: 1, amount: "5" }],
+          units: [{ id: 1, name: "袋" }],
+          locations: [{ id: 1, name: "茶柜" }],
+          alerts: {},
+        };
+      },
+    })),
+  );
+  render(<Inventory />);
+  fireEvent.click(await screen.findByRole("button", { name: "红茶" }));
+  expect(await screen.findByText("操作编号 old")).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "我只预览过，取消这笔" }));
+  expect(await screen.findByLabelText("数量（袋）")).toHaveValue("3");
+  expect(screen.queryByText("操作编号 old")).toBeNull();
+  expect(screen.queryByText("人工核对后停止")).toBeNull();
+  expect(screen.getByText("操作编号 other")).toBeVisible();
+  expect(screen.getByText("预览库存动作")).toBeEnabled();
+});
+
 it("预览、确认和余量刷新期间，批次按钮等待本次操作完成再接受下一次选择", async () => {
   const catalogue = {
     instance_id: "test",

@@ -5,6 +5,7 @@ import { useState } from "react";
 import { post } from "./api";
 import { reasonOf } from "./api";
 import { Notice } from "./ui";
+import { stockOperationTime } from "./stockTime";
 
 export interface StockOperation {
   id: string;
@@ -20,6 +21,8 @@ export interface StockOperation {
   received_date?: string;
   payload?: Record<string, unknown>;
   open_target_location_id?: number | null;
+  confirmed_at?: string;
+  can_cancel_restored_preview?: boolean;
 }
 export function updateStockOperation(
   operations: StockOperation[],
@@ -77,6 +80,30 @@ export default function OperationStatus({
   const { confirm, prompt, actionDialog } = useActionDialog();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  async function cancelRestoredPreview(id: string) {
+    if (
+      busy ||
+      !(await confirm(
+        "旧记录可能来自备份。请确认这笔操作只预览过，没有点过确认，也没有在其他设备上执行。取消只会关闭这条记录，不会撤销库存变动。",
+        "取消旧预览",
+        "我只预览过，取消这笔",
+      ))
+    )
+      return;
+    setBusy(true);
+    setError("");
+    try {
+      const operation = await post<StockOperation>("/grocy/manual/cancel", {
+        request_id: id,
+        confirmed_preview_only: true,
+      });
+      await onChanged?.(operation);
+    } catch (e) {
+      setError(reasonOf(e));
+    } finally {
+      setBusy(false);
+    }
+  }
   async function resolve(id: string, applied: boolean) {
     if (busy) return;
     const reason = await prompt(
@@ -176,7 +203,11 @@ export default function OperationStatus({
         (payload.amount != null ? " " + payload.amount + " " + unit : ""),
       source + (target ? " → " + target : ""),
       payload.stock_entry_id ? "批次 " + payload.stock_entry_id : "",
-      o.received_date ?? payload.purchased_date,
+      o.received_date || (o.receipt_id && payload.purchased_date)
+        ? "收货日期 " + (o.received_date ?? payload.purchased_date)
+        : payload.purchased_date
+          ? "购买日期 " + payload.purchased_date
+          : "",
     ]
       .filter(Boolean)
       .join(" · ");
@@ -189,6 +220,7 @@ export default function OperationStatus({
       {!operations.length && <p className="muted">暂无库存操作。</p>}
       {operations.map((o) => {
         const summary = description(o);
+        const operationTime = stockOperationTime(o.evidence);
         return (
           <article
             className="inventory-row"
@@ -196,6 +228,18 @@ export default function OperationStatus({
             key={o.id}
           >
             {summary && <strong>{summary}</strong>}
+            {operationTime ? (
+              <small>操作日期：{operationTime}</small>
+            ) : o.confirmed_at ? (
+              <small>
+                提交时间：
+                {new Date(o.confirmed_at).toLocaleString("zh-CN", {
+                  timeZone: "Asia/Shanghai",
+                })}
+              </small>
+            ) : (
+              <small>操作日期未知</small>
+            )}
             <Chip
               tone={
                 o.status === "success"
@@ -211,6 +255,15 @@ export default function OperationStatus({
             {o.error && <p>{o.error}</p>}
             {onChanged && o.status !== "draft" && (
               <div className="toolbar">
+                {o.can_cancel_restored_preview && (
+                  <button
+                    disabled={busy}
+                    className="ghost small"
+                    onClick={() => void cancelRestoredPreview(o.id)}
+                  >
+                    取消旧预览
+                  </button>
+                )}
                 {["unknown", "conflict", "undoing"].includes(o.status) && (
                   <>
                     <button

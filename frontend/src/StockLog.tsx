@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { useReportResource } from "./statisticsData";
+import { stockLogTime } from "./stockTime";
 import { Empty, Notice } from "./ui";
 
 interface LogPage {
@@ -119,7 +120,7 @@ function ProductLog({
               <thead>
                 <tr>
                   {[
-                    "编号 / 时间",
+                    "操作日期",
                     "动作",
                     "数量",
                     "库位 / 批次",
@@ -134,11 +135,10 @@ function ProductLog({
                 {page.entries.map((row) => (
                   <tr key={String(row.id)}>
                     <td>
-                      #{display(row.id)}
-                      <br />
-                      {display(
-                        row.transaction_date || row.row_created_timestamp,
-                      )}
+                      <span className="stock-log-time">
+                        {stockLogTime(row) ?? "日期未知"}
+                      </span>
+                      <small>#{display(row.id)}</small>
                     </td>
                     <td>
                       {actions[

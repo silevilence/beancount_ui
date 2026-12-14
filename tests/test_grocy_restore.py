@@ -6,6 +6,7 @@ import pytest
 from beancount_ui.fulfillment import Fulfillment
 from beancount_ui.fulfillment_models import ReceiptInput
 from beancount_ui.grocy import Grocy
+from beancount_ui.manual_stock import StockAction
 from beancount_ui.receipt_flow import ReceiptFlow
 from beancount_ui.stock_operations import StockReconciler
 from beancount_ui.writer import Writer
@@ -60,8 +61,6 @@ def test_preview_only_backup_never_replays_delayed_receipt(ledger, linked_purcha
 
 
 def test_restored_manual_draft_never_dispatches(manual):
-    from beancount_ui.manual_stock import StockAction
-
     service, body, remote = manual
     p = service.preview(StockAction(**body))
     reconciler = StockReconciler(service.writer)
@@ -69,6 +68,66 @@ def test_restored_manual_draft_never_dispatches(manual):
     reconciler.stop()
     assert service.commit(p["id"])["status"] == "unknown"
     assert remote["posts"] == []
+
+
+def test_only_previewed_manual_action_can_be_closed_after_restart(manual):
+    service, body, remote = manual
+    identity = service.preview(StockAction(**body))["id"]
+    reconciler = StockReconciler(service.writer)
+    reconciler.start()
+    reconciler.stop()
+    assert service.operations.reconcile(identity)["can_cancel_restored_preview"]
+    with pytest.raises(ValueError):
+        service.cancel(identity)
+    cancelled = service.cancel(identity, confirmed_preview_only=True)
+    assert cancelled["status"] == "cancelled"
+    assert cancelled["evidence"]["cancelled_preview"]
+    assert cancelled["evidence"]["confirmed_preview_only"]
+    with pytest.raises(ValueError, match="已取消"):
+        service.commit(identity)
+    assert service.preview(StockAction(**(body | {"request_id": uuid4()})))["status"] == "draft"
+    assert not remote["posts"]
+
+
+def test_restored_purchase_preview_checks_for_remote_writes_before_closing(manual, monkeypatch):
+    service, body, remote = manual
+    request = StockAction(
+        **(
+            body
+            | {
+                "action": "add",
+                "price": "5",
+                "purchased_date": "2026-12-10",
+                "best_before_date": "2026-12-20",
+                "currency": "CNY",
+                "independent_purchase": True,
+            }
+        )
+    )
+    identity = service.preview(request)["id"]
+    service.operations.record(identity, "unknown")
+    monkeypatch.setattr(service.operations, "logs", lambda *_: [{"id": 42}])
+    with pytest.raises(ValueError, match="日志"):
+        service.cancel(identity, confirmed_preview_only=True)
+    assert service.operations.get(identity)["status"] == "unknown"
+    assert not remote["posts"]
+
+
+def test_interrupted_between_confirmation_and_send_is_not_a_preview(manual, monkeypatch):
+    service, body, remote = manual
+    identity = service.preview(StockAction(**body))["id"]
+    monkeypatch.setattr(service.operations, "send", service.operations.get)
+    pending = service.commit(identity)
+    assert pending["status"] == "pending" and pending["attempts"] == 0
+    reconciler = StockReconciler(service.writer)
+    reconciler.start()
+    reconciler.stop()
+    restored = service.operations.get(identity)
+    assert restored["confirmed_at"] == pending["confirmed_at"]
+    assert not restored.get("can_cancel_restored_preview")
+    with pytest.raises(ValueError, match="已经确认"):
+        service.cancel(identity, confirmed_preview_only=True)
+    assert not remote["posts"]
 
 
 def test_manual_resolution_requires_evidence_and_never_writes(operation, monkeypatch):

@@ -68,6 +68,23 @@ def test_committed_manual_action_binds_instance(manual):
         service.grocy.save(GrocyInput(url="http://another", api_key="other", enabled=True))
 
 
+def test_cancelled_previews_leave_no_settings_task_after_restart(manual):
+    service, body, remote = manual
+    client = TestClient(create_app(service.writer.ledger.settings))
+    for restored in (False, True):
+        request = StockAction(**(body | {"request_id": uuid4()})).model_dump(mode="json")
+        preview = client.post("/api/grocy/manual/preview", json=request).json()
+        cancel = {"request_id": preview["id"]}
+        if restored:
+            service.operations.record(preview["id"], "unknown")
+            assert client.post("/api/grocy/manual/cancel", json=cancel).status_code == 409
+            cancel["confirmed_preview_only"] = True
+        result = client.post("/api/grocy/manual/cancel", json=cancel).json()
+        assert result["evidence"]["cancelled_preview"]
+        assert client.get("/api/grocy/bindings").json()["operations"] == []
+    assert not remote["posts"]
+
+
 def test_bindings_api_explains_linked_products_without_credentials(ledger, linked_purchase):
     writer = Writer(ledger)
     writer.commit(writer.preview(linked_purchase[0])["request_id"])

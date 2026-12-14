@@ -86,7 +86,8 @@ def test_manual_preview_commit_and_repeat(manual, action):
     p = service.preview(request)
     assert p["status"] == "draft" and not remote["posts"]
     assert service.commit(p["id"])["status"] == "success"
-    service.commit(p["id"])
+    confirmed = service.operations.get(p["id"])["confirmed_at"]
+    assert confirmed and service.commit(p["id"])["confirmed_at"] == confirmed
     assert len(remote["posts"]) == 1
 
 
@@ -198,4 +199,6 @@ def test_ambiguous_commit_cannot_be_cancelled_as_preview(manual):
     assert service.commit(identity)["status"] == "unknown"
     with pytest.raises(LedgerError, match="已经确认"):
         service.cancel(identity)
+    with pytest.raises(LedgerError, match="已经确认"):
+        service.cancel(identity, confirmed_preview_only=True)
     assert len(remote["posts"]) == 1

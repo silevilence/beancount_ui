@@ -844,6 +844,11 @@ export default function Inventory({
                             data={data}
                             entries={detail.entries}
                             history={operations}
+                            onPreviewCancelled={(operation) =>
+                              setOperations((previous) =>
+                                updateStockOperation(previous, operation),
+                              )
+                            }
                             onLockChange={setActionLocked}
                             batchAction={batchAction}
                             initialStockId={

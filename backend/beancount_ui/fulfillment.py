@@ -241,7 +241,9 @@ class Fulfillment:
                     "needs_review": o["status"] not in SETTLED_STATUSES,
                 }
                 for o in StockOperations(self.writer).list()
-                if o["instance_id"] == instance and o["status"] != "draft"
+                if o["instance_id"] == instance
+                and o["status"] != "draft"
+                and not o["evidence"].get("cancelled_preview")
             ]
             return {
                 "locked": (self.writer.state / "grocy-bindings.locked").exists(),

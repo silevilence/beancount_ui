@@ -738,6 +738,140 @@ it("手动入库预览显示数量价格日期，取消不发送库存写入", a
     "/api/grocy/manual/cancel",
   ]);
 });
+it.each([false, true])(
+  "重开后取消原预览可直接改数量，不写入、不填理由，重启恢复=%s",
+  async (restored) => {
+    const fetch = vi.fn(async (path: string, init: RequestInit) => {
+      const id = JSON.parse(String(init.body)).request_id;
+      return {
+        ok: true,
+        json: async () =>
+          path.endsWith("cancel")
+            ? { id, status: "cancelled", evidence: { cancelled_preview: true } }
+            : { id, status: "draft" },
+      };
+    });
+    vi.stubGlobal("fetch", fetch);
+    const props = {
+      data,
+      product,
+      entries: [
+        {
+          id: 1,
+          location_id: 1,
+          stock_id: "batch",
+          amount: "5",
+          open: 0,
+        } as StockEntry,
+      ],
+      onChanged: vi.fn(),
+    };
+    const view = render(<StockActionEditor {...props} />);
+    fireEvent.change(screen.getByLabelText("库存动作"), {
+      target: { value: "transfer" },
+    });
+    fireEvent.change(screen.getByLabelText("目标位置"), {
+      target: { value: "2" },
+    });
+    fireEvent.change(screen.getByLabelText("数量（瓶）"), {
+      target: { value: "3" },
+    });
+    fireEvent.click(screen.getByText("预览库存动作"));
+    await screen.findByText("确认库存操作");
+    const id = JSON.parse(String(fetch.mock.calls[0][1].body)).request_id;
+    view.unmount();
+    const history = [
+      {
+        id,
+        status: restored ? "unknown" : "draft",
+        can_cancel_restored_preview: restored,
+        error: "",
+      },
+    ];
+    render(<StockActionEditor {...props} history={history} />);
+    if (restored) expect(screen.queryByText("确认库存操作")).toBeNull();
+    fireEvent.click(
+      screen.getByText(restored ? "我只预览过，取消这笔" : "取消库存预览"),
+    );
+    expect(await screen.findByLabelText("数量（瓶）")).toHaveValue("3");
+    expect(screen.getByLabelText("目标位置")).toHaveValue("2");
+    expect(screen.queryByLabelText("核对依据")).toBeNull();
+    expect(
+      localStorage.getItem("beancount-ui.stock.pending.manual-test.1"),
+    ).toBeNull();
+    expect(JSON.parse(String(fetch.mock.calls[1][1].body))).toEqual({
+      request_id: id,
+      ...(restored && { confirmed_preview_only: true }),
+    });
+    fireEvent.change(screen.getByLabelText("数量（瓶）"), {
+      target: { value: "2" },
+    });
+    fireEvent.click(screen.getByText("预览库存动作"));
+    await screen.findByText(/转移 2 瓶/);
+    expect(fetch.mock.calls.map(([path]) => path)).toEqual([
+      "/api/grocy/manual/preview",
+      "/api/grocy/manual/cancel",
+      "/api/grocy/manual/preview",
+    ]);
+    expect(
+      JSON.parse(String(fetch.mock.calls[2][1].body)).request_id,
+    ).not.toEqual(id);
+  },
+);
+
+it("取消时服务端已重启，刷新原记录；从同步区关闭后表单自动恢复", async () => {
+  const fetch = vi
+    .fn()
+    .mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({ id: "old", status: "draft" }),
+    })
+    .mockResolvedValueOnce({
+      ok: false,
+      status: 409,
+      json: async () => ({ detail: "这是重启前的记录" }),
+    });
+  vi.stubGlobal("fetch", fetch);
+  const props = {
+    product,
+    data,
+    entries: [
+      {
+        id: 1,
+        location_id: 1,
+        stock_id: "batch",
+        amount: "5",
+        open: 0,
+      } as StockEntry,
+    ],
+    onChanged: vi.fn(),
+  };
+  const view = render(<StockActionEditor {...props} />);
+  fireEvent.click(screen.getByText("预览库存动作"));
+  fireEvent.click(await screen.findByText("取消库存预览"));
+  await screen.findByText("这是重启前的记录");
+  expect(props.onChanged).toHaveBeenCalledOnce();
+  const op = { id: "old", status: "unknown", error: "" };
+  view.rerender(
+    <StockActionEditor
+      {...props}
+      history={[{ ...op, can_cancel_restored_preview: true }]}
+    />,
+  );
+  expect(screen.getByText("我只预览过，取消这笔")).toBeVisible();
+  view.rerender(
+    <StockActionEditor
+      {...props}
+      history={[
+        { ...op, status: "cancelled", evidence: { cancelled_preview: true } },
+      ]}
+    />,
+  );
+  expect(await screen.findByLabelText("库存动作")).toBeVisible();
+  expect(screen.queryByText("这是重启前的记录")).toBeNull();
+  expect(fetch).toHaveBeenCalledTimes(2);
+});
+
 it("跨位置转移保留原批次，提交超时后恢复同一操作", async () => {
   let fail = true;
   const fetch = vi.fn(async (path: string, _init?: RequestInit) => ({

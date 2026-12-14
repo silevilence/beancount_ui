@@ -72,9 +72,21 @@ class StockOperations:
     @staticmethod
     def document(row):
         doc = json.loads(row["document"])
+        evidence = json.loads(row["evidence"])
+        # Old snapshots can predate a real write. Never treat zero attempts as
+        # proof of cancellation: the user must explicitly attest to preview only.
+        if (
+            doc.get("manual")
+            and not row["receipt_id"]
+            and row["status"] == "unknown"
+            and row["attempts"] == 0
+            and not doc.get("confirmed_at")
+            and not any(evidence.get(k) for k in ("response", "transaction", "matches"))
+        ):
+            doc["can_cancel_restored_preview"] = True
         return doc | {
             "status": row["status"],
-            "evidence": json.loads(row["evidence"]),
+            "evidence": evidence,
             "error": row["error"],
             "attempts": row["attempts"],
             "next_check": row["next_check"],
