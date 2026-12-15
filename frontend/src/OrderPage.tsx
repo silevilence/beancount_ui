@@ -1,5 +1,5 @@
 import { useActionDialog } from "./useActionDialog";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api, reasonOf, type Journal } from "./api";
 import Orders, { type Order } from "./Orders";
 import OperationStatus, {
@@ -142,6 +142,49 @@ export default function OrderPage({
   const detailRef = useRef<HTMLElement>(null);
   const listRef = useRef<HTMLElement>(null);
   const batchRef = useRef<HTMLDivElement>(null);
+  const workspaceRef = useRef<HTMLDivElement>(null);
+  const selectedButton = useRef<HTMLButtonElement>(null);
+  const continueButton = useRef<HTMLButtonElement>(null);
+  const stagePosition = useRef<{
+    top: number;
+    list: number;
+    detail: number;
+  } | null>(null);
+  function stageReceipt(draft: ReceiptDraft) {
+    const existing = receiptDrafts.some((d) => d.order.id === draft.order.id);
+    const position = workspaceRef.current && {
+      top: workspaceRef.current.getBoundingClientRect().top,
+      list: listRef.current?.scrollTop ?? 0,
+      detail: detailRef.current?.scrollTop ?? 0,
+    };
+    saveReceiptDrafts(
+      existing
+        ? receiptDrafts.map((d) => (d.order.id === draft.order.id ? draft : d))
+        : [...receiptDrafts, draft],
+    );
+    stagePosition.current = position;
+  }
+  useLayoutEffect(() => {
+    const position = stagePosition.current;
+    stagePosition.current = null;
+    if (!position || !workspaceRef.current) return;
+    // 上方草稿变高时，浏览器可能已经自动滚动过，只补偿剩余的位移。
+    const delta =
+      workspaceRef.current.getBoundingClientRect().top - position.top;
+    if (delta) window.scrollBy(0, delta);
+    if (listRef.current) listRef.current.scrollTop = position.list;
+    if (detailRef.current) detailRef.current.scrollTop = position.detail;
+    continueButton.current?.focus({ preventScroll: true });
+  }, [receiptDrafts]);
+  function returnToList() {
+    const target = selectedButton.current ?? listRef.current;
+    target?.scrollIntoView?.({
+      block: window.matchMedia?.("(max-width: 760px)").matches
+        ? "start"
+        : "center",
+    });
+    target?.focus({ preventScroll: true });
+  }
   const candidate = candidates.find((c) => c.id === claim);
   const claimCandidates = useMemo(() => {
     const managed = new Set(rows.map((r) => r.id));
@@ -194,6 +237,7 @@ export default function OrderPage({
     (keepSelection === selected
       ? rows.find((r) => r.id === selected)
       : undefined);
+  const selectedDraft = receiptDrafts.find((d) => d.order.id === selected);
   const invalidDates = !!from && !!to && from > to;
   const olderPending = rows.filter(
     (r) =>
@@ -762,7 +806,10 @@ export default function OrderPage({
                 所选日期之前还有 {olderPending} 个待收货订单。
               </Notice>
             )}
-            <div className="inventory-grid receipt-workspace">
+            <div
+              className="inventory-grid receipt-workspace"
+              ref={workspaceRef}
+            >
               <section
                 className="panel card receipt-list"
                 ref={listRef}
@@ -787,6 +834,7 @@ export default function OrderPage({
                     <article className="inventory-row" key={r.id}>
                       <button
                         className="ghost"
+                        ref={selected === r.id ? selectedButton : null}
                         aria-pressed={selected === r.id}
                         onClick={() => {
                           setSelected(r.id);
@@ -808,10 +856,10 @@ export default function OrderPage({
                       {r.source.note && (
                         <p className="order-note">备注：{r.source.note}</p>
                       )}
-                      {receiptDrafts.some((d) => d.order.id === r.id) && (
-                        <Chip>已加入本批</Chip>
-                      )}
                       <div className="inventory-alerts">
+                        {receiptDrafts.some((d) => d.order.id === r.id) && (
+                          <Chip tone="ok">已加入本批</Chip>
+                        )}
                         <Chip>{receiptLabel[r.receipt_state]}</Chip>
                         <Chip>
                           {grocyLabel(r.items.map((i) => i.product_id))}
@@ -837,9 +885,7 @@ export default function OrderPage({
                 <h2>订单详情</h2>
                 <button
                   className="ghost small receipt-back"
-                  onClick={() =>
-                    listRef.current?.scrollIntoView?.({ block: "start" })
-                  }
+                  onClick={returnToList}
                 >
                   返回订单列表
                 </button>
@@ -901,31 +947,20 @@ export default function OrderPage({
                       </article>
                     ))}
                     <ReceiptEditor
-                      key={`${detail.id}:${receiptDrafts.find((d) => d.order.id === detail.id)?.body.request_id ?? "new"}`}
+                      key={`${detail.id}:${selectedDraft?.body.request_id ?? "new"}`}
                       order={detail}
                       journal={journal}
-                      draft={receiptDrafts.find(
-                        (d) => d.order.id === detail.id,
-                      )}
+                      draft={selectedDraft}
                       locked={batchLocked}
-                      onStage={(draft) => {
-                        const existing = receiptDrafts.some(
-                          (d) => d.order.id === draft.order.id,
-                        );
-                        saveReceiptDrafts(
-                          existing
-                            ? receiptDrafts.map((d) =>
-                                d.order.id === draft.order.id ? draft : d,
-                              )
-                            : [...receiptDrafts, draft],
-                        );
-                        setMessage(
-                          "已保存到批量收货草稿，可继续填写其他订单，或在上方统一预览。",
-                        );
-                      }}
+                      onStage={stageReceipt}
+                      draftAction={
+                        <button ref={continueButton} onClick={returnToList}>
+                          继续选择订单
+                        </button>
+                      }
                       onChanged={receiptChanged}
                     />
-                    {receiptDrafts.some((d) => d.order.id === detail.id) && (
+                    {selectedDraft && (
                       <Notice
                         action={
                           <button
@@ -940,7 +975,8 @@ export default function OrderPage({
                           </button>
                         }
                       >
-                        本单已加入收货草稿，尚未提交。可继续选择订单，或预览后统一确认。
+                        本单已加入收货草稿，本批共 {receiptDrafts.length}{" "}
+                        单，尚未提交。
                       </Notice>
                     )}
                     <h3>收货历史</h3>

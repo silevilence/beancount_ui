@@ -76,7 +76,7 @@ it("默认近30天且提示较早待收货，支持全部日期、重置与深�
   expect(screen.getByLabelText("购买起始日期")).toHaveValue("");
 });
 
-it("窄屏重复选择同一订单仍定位详情", async () => {
+it("窄屏重复选择同一订单仍定位详情，加入本批后可回到原订单", async () => {
   const scroll = vi.fn();
   const original = HTMLElement.prototype.scrollIntoView;
   HTMLElement.prototype.scrollIntoView = scroll;
@@ -100,7 +100,9 @@ it("窄屏重复选择同一订单仍定位详情", async () => {
                   total: "2",
                   currency: "CNY",
                 },
-                items: [],
+                items: [
+                  { id: "tea", name: "茶叶", remaining: "2", unit: "盒" },
+                ],
                 receipts: [],
                 receipt_state: "pending",
                 payment_state: "paid",
@@ -129,6 +131,35 @@ it("窄屏重复选择同一订单仍定位详情", async () => {
     scroll.mockClear();
     fireEvent.click(screen.getByRole("button", { name: "商店 · 重复选择" }));
     expect(scroll).toHaveBeenCalledWith({ block: "start" });
+    const order = screen.getByRole("button", { name: "商店 · 重复选择" });
+    const list = screen.getByRole("region", { name: "订单列表" });
+    const detail = screen.getByRole("region", { name: "订单详情" });
+    // 模拟滚动页面时，浏览器也改变了两个面板各自的滚动位置。
+    const scrollBy = vi.fn(() => {
+      list.scrollTop = 0;
+      detail.scrollTop = 0;
+    });
+    vi.stubGlobal("scrollBy", scrollBy);
+    scroll.mockClear();
+    list.scrollTop = 600;
+    detail.scrollTop = 240;
+    // jsdom 没有布局，模拟上方草稿展开，浏览器已自动补偿一部分位移。
+    vi.spyOn(list.parentElement!, "getBoundingClientRect")
+      .mockReturnValueOnce(new DOMRect(0, -360))
+      .mockReturnValueOnce(new DOMRect(0, -180));
+    fireEvent.click(screen.getByText("加入批量收货"));
+    expect(scrollBy).toHaveBeenCalledWith(0, 180);
+    expect(scroll).not.toHaveBeenCalled();
+    expect(list.scrollTop).toBe(600);
+    expect(detail.scrollTop).toBe(240);
+    const more = within(detail).getByRole("button", { name: "继续选择订单" });
+    expect(more).toHaveFocus();
+    fireEvent.click(more);
+    expect(order).toHaveFocus();
+    expect(scroll.mock.instances.at(-1)).toBe(order);
+    expect(scroll).toHaveBeenLastCalledWith({ block: "start" });
+    expect(order).toHaveAttribute("aria-pressed", "true");
+    expect(within(list).getByText("已加入本批")).toBeInTheDocument();
   } finally {
     HTMLElement.prototype.scrollIntoView = original;
   }

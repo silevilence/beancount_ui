@@ -2800,6 +2800,7 @@ kbd {
 }
 @media (max-width: 760px) {
   .receipt-list { max-height: 55dvh; overflow-y: auto; overscroll-behavior: contain; }
+  .receipt-list button[aria-pressed="true"] { scroll-margin-top: 24px; }
   .receipt-back { display: inline-block; margin-bottom: 12px; }
 }
 .backup-history { margin: 16px 0; padding: 14px; border: 1px solid var(--line); border-radius: var(--radius); }

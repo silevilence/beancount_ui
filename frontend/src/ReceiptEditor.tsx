@@ -1,6 +1,6 @@
 import { normalizeAmount } from "./amounts";
 import { useActionDialog } from "./useActionDialog";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { Journal } from "./api";
 import { api, ApiError, reasonOf } from "./api";
 import { post } from "./api";
@@ -79,6 +79,7 @@ export default function ReceiptEditor({
   onChanged,
   onStage,
   draft,
+  draftAction,
   locked = false,
 }: {
   order: ManagedOrder;
@@ -86,6 +87,7 @@ export default function ReceiptEditor({
   onChanged: (operation?: StockOperation) => Promise<void>;
   onStage?: (draft: ReceiptDraft) => void;
   draft?: ReceiptDraft;
+  draftAction?: ReactNode;
   locked?: boolean;
 }) {
   const key = `beancount-ui.receipt.${journal.identity ?? "default"}.${order.id}`;
@@ -520,6 +522,7 @@ export default function ReceiptEditor({
                 {draft ? "更新收货草稿" : "加入批量收货"}
               </button>
             )}
+            {draft && draftAction}
           </fieldset>
         </>
       )}
