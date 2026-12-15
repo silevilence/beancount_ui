@@ -82,10 +82,12 @@ function returnTargets(
 
 export default function OrderCorrections({
   order,
+  focusAction,
   onChanged,
   onInventory,
 }: {
   order: ManagedOrder;
+  focusAction?: "replace_unreceived" | "cancel_remaining";
   onChanged: (released?: boolean) => Promise<void>;
   onInventory?: (
     productId: number,
@@ -93,11 +95,27 @@ export default function OrderCorrections({
     locationId?: number,
   ) => void;
 }) {
-  const [action, setAction] = useState("cancel_remaining");
-  const [item, setItem] = useState("");
+  const [action, setAction] = useState<string>(
+    focusAction ?? "cancel_remaining",
+  );
+  const choices = order.items.filter((i) =>
+    action === "replace_unreceived"
+      ? (!focusAction || Number(i.remaining) > 0) &&
+        !order.receipts.some(
+          (r) => !r.voided && r.lines.some((line) => line.item_id === i.id),
+        )
+      : Number(i.remaining) > 0,
+  );
+  const initialItem =
+    focusAction && choices.length === 1 ? choices[0] : undefined;
+  const [item, setItem] = useState(initialItem?.id ?? "");
   const [receipt, setReceipt] = useState("");
-  const [reason, setReason] = useState("");
-  const [replacement, setReplacement] = useState<PurchaseItem[]>([]);
+  const [reason, setReason] = useState(
+    focusAction === "replace_unreceived" ? "修改购买商品与 Grocy 关联" : "",
+  );
+  const [replacement, setReplacement] = useState<PurchaseItem[]>(
+    initialItem && action === "replace_unreceived" ? [initialItem] : [],
+  );
   const [inspection, setInspection] = useState<{
     operations: StockOperation[];
     guidance: string;
@@ -128,7 +146,7 @@ export default function OrderCorrections({
       setBusy(false);
     }
   }
-  const currentItem = order.items.find((i) => i.id === item);
+  const currentItem = choices.find((i) => i.id === item);
   const currentReceipt = order.receipts.find((r) => r.request_id === receipt);
   const needsItem =
     action === "cancel_remaining" || action === "replace_unreceived";
@@ -142,7 +160,7 @@ export default function OrderCorrections({
     if (action === "cancel_remaining")
       return `取消 ${currentItem?.name} 剩余 ${currentItem?.remaining} ${currentItem?.unit} 的待收？付款及退款金额保持原记录。`;
     if (action === "replace_unreceived")
-      return `将 ${currentItem?.name} × ${currentItem?.quantity} ${currentItem?.unit} 更正为 ${replacement[0]?.name} × ${replacement[0]?.quantity} ${replacement[0]?.unit}？分配金额 ${replacement[0]?.allocated_amount ?? "未指定"}，库存关联 ${replacement[0]?.product_id ?? "无"}。`;
+      return `将 ${currentItem?.name} × ${currentItem?.quantity} ${currentItem?.unit} 更正为 ${replacement[0]?.name} × ${replacement[0]?.quantity} ${replacement[0]?.unit}？分配金额 ${replacement[0]?.allocated_amount ?? "未指定"}，Grocy 关联从 ${currentItem?.product_id ?? "无"} 改为 ${replacement[0]?.product_id ?? "无"}。不重复记账，确认收货时才入库。`;
     if (action === "release")
       return `解除「${order.source.payee ?? ""} · ${order.source.narration ?? ""}」的收货管理？原购买和已作废的收货历史将保留。`;
     return `${correctionNames[action]}：${receiptSummary}。${action === "void_receipt" ? "将先核对并尝试撤销该批入库，已有后续操作时会停止。" : "将保存说明，实际退回商品需在库存页核对后扣减。"}`;
@@ -181,6 +199,7 @@ export default function OrderCorrections({
         action,
         reason,
         item_id: item,
+        items_version: needsItem ? order.items_version : undefined,
         receipt_id: receipt,
         replacement: action === "replace_unreceived" ? clean : null,
       };
@@ -213,12 +232,23 @@ export default function OrderCorrections({
     }
   }
   return (
-    <details className="inventory-row">
+    <details
+      className="inventory-row"
+      open={focusAction === "replace_unreceived" || undefined}
+    >
       {actionDialog}
-      <summary>取消、退货与误录更正</summary>
-      <p className="muted small">
-        仅退款和差价返还请使用结算与退款页，不扣库存。实际退货先核对批次，再在库存页执行对应消耗并保留说明。
-      </p>
+      <summary>
+        {focusAction === "replace_unreceived"
+          ? "修改商品与 Grocy 关联"
+          : focusAction
+            ? "取消剩余待收"
+            : "取消、退货与误录更正"}
+      </summary>
+      {!focusAction && (
+        <p className="muted small">
+          仅退款和差价返还请使用结算与退款页，不扣库存。实际退货先核对批次，再在库存页执行对应消耗并保留说明。
+        </p>
+      )}
       {message && <Notice>{message}</Notice>}
       {pending && (
         <Notice tone="warn">
@@ -244,29 +274,31 @@ export default function OrderCorrections({
         </Notice>
       )}
       <fieldset className="grocy-form" disabled={busy || !!pending}>
-        <label>
-          更正类型
-          <select
-            value={action}
-            onChange={(e) => {
-              setAction(e.target.value);
-              setItem("");
-              setReplacement([]);
-              setReceipt("");
-              setInspection(undefined);
-            }}
-          >
-            <option value="cancel_remaining">取消商品剩余待收</option>
-            <option value="replace_unreceived">
-              更正未收货或已作废全部收货的商品
-            </option>
-            <option value="void_receipt">作废误录收货并核对入库撤销</option>
-            <option value="return_note">记录实际退货核对说明</option>
-            <option value="release">
-              解除无有效收货的订单管理（保留历史）
-            </option>
-          </select>
-        </label>
+        {!focusAction && (
+          <label>
+            更正类型
+            <select
+              value={action}
+              onChange={(e) => {
+                setAction(e.target.value);
+                setItem("");
+                setReplacement([]);
+                setReceipt("");
+                setInspection(undefined);
+              }}
+            >
+              <option value="cancel_remaining">取消商品剩余待收</option>
+              <option value="replace_unreceived">
+                更正商品与 Grocy 关联（未收货或已全部作废）
+              </option>
+              <option value="void_receipt">作废误录收货并核对入库撤销</option>
+              <option value="return_note">记录实际退货核对说明</option>
+              <option value="release">
+                解除无有效收货的订单管理（保留历史）
+              </option>
+            </select>
+          </label>
+        )}
         {["cancel_remaining", "replace_unreceived"].includes(action) && (
           <label>
             商品
@@ -279,21 +311,11 @@ export default function OrderCorrections({
               }}
             >
               <option value="">请选择</option>
-              {order.items
-                .filter((i) =>
-                  action === "replace_unreceived"
-                    ? !order.receipts.some(
-                        (r) =>
-                          !r.voided &&
-                          r.lines.some((line) => line.item_id === i.id),
-                      )
-                    : Number(i.remaining) > 0,
-                )
-                .map((i) => (
-                  <option key={i.id} value={i.id}>
-                    {i.name} · 剩余 {i.remaining} {i.unit}
-                  </option>
-                ))}
+              {choices.map((i) => (
+                <option key={i.id} value={i.id}>
+                  {i.name} · 剩余 {i.remaining} {i.unit}
+                </option>
+              ))}
             </select>
           </label>
         )}
@@ -303,7 +325,7 @@ export default function OrderCorrections({
             items={replacement}
             autoCalculate={!pending}
             onChange={setReplacement}
-            amount=""
+            amount={order.items.length === 1 ? order.source.total : ""}
             currency={order.source.currency}
           />
         )}
@@ -381,14 +403,19 @@ export default function OrderCorrections({
           }
           onClick={() => void submit()}
         >
-          确认所选更正
+          {focusAction === "replace_unreceived"
+            ? "保存商品与 Grocy 关联"
+            : focusAction
+              ? "确认取消待收"
+              : "确认所选更正"}
         </button>
       </fieldset>
-      {order.corrections?.map((c, i) => (
-        <p key={i}>
-          {correctionNames[c.action] ?? c.action} · {c.reason}
-        </p>
-      ))}
+      {!focusAction &&
+        order.corrections?.map((c, i) => (
+          <p key={i}>
+            {correctionNames[c.action] ?? c.action} · {c.reason}
+          </p>
+        ))}
     </details>
   );
 }

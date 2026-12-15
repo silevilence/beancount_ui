@@ -538,7 +538,11 @@ it("历史购买认领可预览取消，筛选分别读取付款与收货状态"
     />,
   );
   await screen.findByText("原购买发生变化，请核对账本。");
-  expect(screen.getByText("未关联 Grocy")).toBeInTheDocument();
+  expect(
+    within(screen.getByRole("region", { name: "订单详情" })).getByText(
+      "未关联 Grocy",
+    ),
+  ).toBeInTheDocument();
   expect(
     screen.getByText(/2026.*已作废.*历史商品名称 1 瓶/),
   ).toBeInTheDocument();

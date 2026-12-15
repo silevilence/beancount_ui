@@ -25,6 +25,7 @@ class CorrectionInput(BaseModel):
     item_id: str = ""
     receipt_id: str = ""
     replacement: ItemInput | None = None
+    items_version: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class OrderCorrections:
@@ -68,7 +69,7 @@ class OrderCorrections:
                     if json.loads(previous["request"]) != body:
                         raise LedgerError("更正编号已用于不同内容")
                     return json.loads(previous["result"])
-            current = next((o for o in self.orders.list() if o["id"] == request.order_id), None)
+            current = next(iter(self.orders.list(request.order_id)), None)
             if not current:
                 raise LedgerError("订单不存在")
             with self.writer.database() as db:
@@ -79,6 +80,13 @@ class OrderCorrections:
             receipt = None
             previous_item = None
             if request.action in ("cancel_remaining", "replace_unreceived"):
+                if current["source_changed"]:
+                    raise LedgerError("原购买记录已变化，请先核对账本")
+                if (
+                    request.items_version is not None
+                    and current["items_version"] != request.items_version
+                ):
+                    raise LedgerError("商品或收货状态已变化，请刷新订单后重新核对")
                 item = next((i for i in current["items"] if i["id"] == request.item_id), None)
                 if not item or (
                     request.action == "cancel_remaining" and Decimal(item["remaining"]) <= 0
@@ -102,6 +110,15 @@ class OrderCorrections:
                         raise LedgerError("更正需保留商品编号")
                     previous_item = next(i for i in doc["items"] if i["id"] == item["id"])
                     replacement = request.replacement.model_dump(mode="json")
+                    if request.replacement.allocated_amount is not None and (
+                        request.replacement.currency != current["source"]["currency"]
+                        or (
+                            len(doc["items"]) == 1
+                            and request.replacement.allocated_amount
+                            != Decimal(current["source"]["total"])
+                        )
+                    ):
+                        raise LedgerError("请核对账本币种和单商品订单金额")
                     Grocy(self.writer.state).validate_items([{"items": [replacement]}], bind=True)
                     doc["items"] = [
                         replacement if i["id"] == item["id"] else i for i in doc["items"]

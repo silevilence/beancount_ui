@@ -327,13 +327,13 @@ it("确认勾选控制提交：切换处理方式或改动金额会清除勾选"
   expect(submit).toBeDisabled();
 });
 
-it("取消关联：清空选中、金额与勾选并回到初始禁用态", async () => {
+it("取消选择清空选中、金额与勾选并回到初始禁用态", async () => {
   stubOrders(ORDERS);
   mount();
   fireEvent.click(await screen.findByText("老张百货 · 日用品"));
   fireEvent.click(screen.getByLabelText(CONFIRM));
   expect(screen.getByRole("button", { name: SUBMIT })).toBeEnabled();
-  fireEvent.click(screen.getByRole("button", { name: "取消关联" }));
+  fireEvent.click(screen.getByRole("button", { name: "取消选择" }));
   expect(screen.queryByLabelText(CONFIRM)).not.toBeInTheDocument();
   expect(screen.getByRole("button", { name: SUBMIT })).toBeDisabled();
   expect(screen.queryByLabelText("本次处理金额")).not.toBeInTheDocument();

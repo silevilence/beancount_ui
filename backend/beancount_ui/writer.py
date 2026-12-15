@@ -16,12 +16,12 @@ from beancount.parser import parser
 from filelock import FileLock
 
 from .editing import basic_edit, locate, replace_record
-from .fulfillment import committed, guard_edit, initialize, order_document
+from .fulfillment import committed, guard_edit, has_receipts, initialize, order_document
 from .layout import insert_new, matches_business_file
 from .layout_config import business_files, read_layout
 from .ledger import Ledger, LedgerError, digest, load_snapshot, read_files
 from .models import BatchMutation, Mutation
-from .orders import guard_order_edit, order_raw, validate_order_totals
+from .orders import guard_order_edit, order_raw, possible_duplicate, validate_order_totals
 from .posting_form import render_form
 from .query import transactions
 from .record_template import current_day
@@ -218,7 +218,7 @@ class Writer:
                 prepared = self._prepare_preview(
                     mutation, snapshot, layout_state, write_day, validate_each=True
                 )
-            candidate, targets, fulfillment, warnings, depends_on_today = prepared
+            candidate, targets, fulfillment, warnings, depends_on_today, deleted = prepared
             changes = {
                 name: {"before": encode(snapshot.files.get(name)), "after": encode(content)}
                 for name, content in candidate.files.items()
@@ -252,6 +252,8 @@ class Writer:
                 "status": "preview",
                 "fulfillment": fulfillment,
             }
+            if deleted:
+                result["deleted_order"] = deleted
             with self.database() as db:
                 db.execute(
                     "INSERT INTO requests VALUES (?,?,?,?,?,?)",
@@ -275,6 +277,7 @@ class Writer:
         files = dict(snapshot.files)
         targets = []
         fulfillment = []
+        deleted = None
         warnings = []
         items = mutation.items if isinstance(mutation, BatchMutation) else [mutation]
         validate_each = validate_each or len(items) == 1
@@ -421,7 +424,22 @@ class Writer:
                     else:
                         guard_order_edit(snapshot, row, raw)
                     with self.database() as db:
-                        guard_edit(db, row, raw)
+                        deleted = guard_edit(db, row, raw, item.delete_order_id)
+                    if deleted:
+                        if sum(
+                            r["metadata"].get("order-id") == deleted["id"]
+                            for r in transactions(snapshot)
+                        ) != 1:
+                            raise LedgerError("订单编号不唯一，请先核对账本")
+                        goods = "、".join(
+                            f"{i['name']} × {i['quantity']} {i['unit']}（"
+                            + (f"Grocy #{i['product_id']}" if i["product_id"] else "未关联 Grocy")
+                            + "）"
+                            for i in deleted["items"]
+                        )
+                        warnings.append(
+                            f"将同时删除这笔误记和待收货明细：{goods}。不会退款或改动实际库存。"
+                        )
                     if raw:
                         edited = parse_single(raw, "ordinary")
                         metadata = {
@@ -489,7 +507,13 @@ class Writer:
                     from .orders import orders
 
                     key = f"{request_id}-{index}" if item.order else source["key"]
-                    order_source = next(r for r in orders(candidate) if r["key"] == key)
+                    purchases = orders(candidate)
+                    order_source = next(r for r in purchases if r["key"] == key)
+                    if item.order and possible_duplicate(order_source, purchases):
+                        warnings.append(
+                            f"第 {index} 笔可能重复记账。当天已有商户、摘要、账户和金额相同的订单。"
+                            "如果只是补关联 Grocy，可取消预览，在流水中修改原订单。"
+                        )
                     fulfillment.append(
                         order_document(
                             order_source, item.order.items if item.order else item.claim_items
@@ -502,7 +526,7 @@ class Writer:
                 if isinstance(mutation, BatchMutation):
                     raise LedgerError(f"第 {index} 笔：{exc}") from exc
                 raise
-        return candidate, targets, fulfillment, warnings, depends_on_today
+        return candidate, targets, fulfillment, warnings, depends_on_today, deleted
 
     def cancel_preview(self, request_id: str) -> dict:
         # guard completes any applying write first; never discard an unknown file write.
@@ -546,8 +570,19 @@ class Writer:
                 if digest(files) != request["revision"]:
                     raise LedgerError("预览后账本已被修改，请重新加载并预览")
                 grocy.validate_items(documents, bind=True)
+                deleted = result.get("deleted_order")
                 with self.database() as db:
-                    managed = db.execute("SELECT payload FROM fulfillment_orders").fetchall()
+                    managed = {row["id"] for row in db.execute("SELECT id FROM fulfillment_orders")}
+                    if deleted:
+                        stored = db.execute(
+                            "SELECT payload FROM fulfillment_orders WHERE id=?", (deleted["id"],)
+                        ).fetchone()
+                        if (
+                            not stored
+                            or json.loads(stored["payload"]) != deleted
+                            or has_receipts(db, deleted["id"])
+                        ):
+                            raise LedgerError("预览后订单商品或收货状态已变化，请重新核对删除范围")
                 if managed:
                     from .orders import orders
 
@@ -562,8 +597,11 @@ class Writer:
                         candidate = load_snapshot(files, layout.entry)
                     candidates = {r["key"]: r for r in orders(candidate)}
                     current = {r["key"]: r for r in orders(self.ledger.refresh())}
-                    for row in managed:
-                        key = json.loads(row["payload"])["id"]
+                    if deleted:
+                        if deleted["id"] in candidates or deleted["id"] not in current:
+                            raise LedgerError("删除预览与原订单不一致，请刷新后重试")
+                        managed.remove(deleted["id"])
+                    for key in managed:
                         if current.get(key, {}).get("raw") != candidates.get(key, {}).get("raw"):
                             raise LedgerError("预览后订单已关联商品或收货，请在订单页显式处理")
                 with self.database() as db:

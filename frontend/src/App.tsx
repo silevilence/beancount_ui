@@ -714,6 +714,7 @@ export default function App() {
       )}
       {editor && journal && (
         <Editor
+          onOpenOrder={openOrder}
           onIncomeDays={() => { setEditor(undefined); setBatchTask("income"); setBatch(true); }}
           journal={journal}
           row={editor.row}

@@ -1,6 +1,8 @@
 import AccountSelect from "./AccountSelect";
 import { useEffect, useRef, useState } from "react";
 import type { ManagedOrder } from "./OrderPage";
+import OrderCorrections from "./OrderCorrections";
+import { grocyLabel, receiptLabel } from "./orderStatus";
 import { api, type Journal } from "./api";
 import { Chip, Empty, Notice, Segmented, Toolbar } from "./ui";
 import { money, ORDER_KIND } from "./format";
@@ -52,6 +54,7 @@ export default function Orders({
   actionLabel = "将处理加入草稿",
   receiptOrders = [],
   onReceive,
+  onOrderChanged,
 }: {
   date: string;
   onDateChange: (day: string) => void;
@@ -60,6 +63,7 @@ export default function Orders({
   actionLabel?: string;
   receiptOrders?: ManagedOrder[];
   onReceive?: (id: string) => void;
+  onOrderChanged?: () => Promise<void>;
 }) {
   const [rows, setRows] = useState<Order[]>([]);
   const [source, setSource] = useState("");
@@ -79,13 +83,18 @@ export default function Orders({
   const [filterAccount, setFilterAccount] = useState("");
   const [limit, setLimit] = useState(20);
   const row = rows.find((r) => r.id === source);
-  const formRef = useRef<HTMLFormElement>(null);
-  const managed =
-    row &&
-    receiptOrders.find((r) => r.id === row.key || r.source.id === row.id);
+  const formRef = useRef<HTMLDivElement>(null);
+  const byKey = new Map(receiptOrders.map((o) => [o.id, o]));
+  const bySource = new Map(receiptOrders.map((o) => [o.source.id, o]));
+  const managedFor = (r: Order) =>
+    r.key ? byKey.get(r.key) : bySource.get(r.id);
+  const managed = row && managedFor(row);
+  function status(order: ManagedOrder) {
+    return `${receiptLabel[order.receipt_state]} · ${grocyLabel(order.items.map((i) => i.product_id))}`;
+  }
   const kindOptions = KIND_OPTIONS.filter(
     (option) =>
-      option.value !== "settle" ||
+      option.value === "refund_paid" ||
       !row ||
       (row.mode !== "paid" && Number(row.unpaid) > 0),
   );
@@ -315,50 +324,56 @@ export default function Orders({
         <Empty>没有匹配筛选条件的订单，可调整筛选或切换记录范围。</Empty>
       ) : (
         <div className="order-list">
-          {filtered.slice(0, limit).map((r) => (
-            <button
-              key={r.id}
-              type="button"
-              className="order-row"
-              aria-pressed={r.id === source}
-              onClick={() => pick(r)}
-            >
-              <span className="order-main">
-                <span className="order-title">
-                  {r.payee} · {r.narration}
-                </span>
-                <span className="order-sub">
-                  {r.date} · {r.account}
-                </span>
-                {r.note && <span className="order-note">备注：{r.note}</span>}
-                {r.file && (
-                  <span className="order-sub">
-                    {r.file}:{r.line}
+          {filtered.slice(0, limit).map((r) => {
+            const tracked = managedFor(r);
+            return (
+              <button
+                key={r.id}
+                type="button"
+                className="order-row"
+                aria-pressed={r.id === source}
+                onClick={() => pick(r)}
+              >
+                <span className="order-main">
+                  <span className="order-title">
+                    {r.payee} · {r.narration}
                   </span>
-                )}
-              </span>
-              <span className="order-side">
-                <span>{money(r.total, r.currency)}</span>
-                {r.mode === "paid" ? (
-                  <Chip tone="transfer">直接付款</Chip>
-                ) : r.mode === "deferred" ? (
-                  <Chip tone="warn">
-                    挂账未结清 {money(r.unpaid, r.currency)}
-                  </Chip>
-                ) : (
-                  <Chip tone="muted">
-                    历史记录 · 可结算 {money(r.unpaid, r.currency)}
-                  </Chip>
-                )}
-                {/* 已退款非零（按十进制字符串判断，不做浮点换算） */}
-                {/[1-9]/.test(r.refunded) && (
-                  <Chip tone="expense">
-                    已退款 {money(r.refunded, r.currency)}
-                  </Chip>
-                )}
-              </span>
-            </button>
-          ))}
+                  <span className="order-sub">
+                    {r.date} · {r.account}
+                  </span>
+                  {r.note && <span className="order-note">备注：{r.note}</span>}
+                  {tracked && (
+                    <span className="order-sub">{status(tracked)}</span>
+                  )}
+                  {r.file && (
+                    <span className="order-sub">
+                      {r.file}:{r.line}
+                    </span>
+                  )}
+                </span>
+                <span className="order-side">
+                  <span>{money(r.total, r.currency)}</span>
+                  {r.mode === "paid" ? (
+                    <Chip tone="transfer">直接付款</Chip>
+                  ) : r.mode === "deferred" ? (
+                    <Chip tone="warn">
+                      挂账未结清 {money(r.unpaid, r.currency)}
+                    </Chip>
+                  ) : (
+                    <Chip tone="muted">
+                      历史记录 · 可结算 {money(r.unpaid, r.currency)}
+                    </Chip>
+                  )}
+                  {/* 已退款非零（按十进制字符串判断，不做浮点换算） */}
+                  {/[1-9]/.test(r.refunded) && (
+                    <Chip tone="expense">
+                      已退款 {money(r.refunded, r.currency)}
+                    </Chip>
+                  )}
+                </span>
+              </button>
+            );
+          })}
         </div>
       )}
       {filtered.length > limit && (
@@ -370,19 +385,35 @@ export default function Orders({
           再显示 20 条
         </button>
       )}
-      <form
-        ref={formRef}
-        onSubmit={(e) => {
-          e.preventDefault();
-          add();
-        }}
-      >
-        {row ? (
+      <div ref={formRef}>
+        {row && (
           <>
             <div className="work-head">
               <h3>处理原订单</h3>
-              <p>历史匹配仅为建议，请确认真实语义；取消关联不会入账</p>
+              <p>请核对原订单。取消选择只清空表单，不会改动订单或库存。</p>
             </div>
+            {managed?.receipt_state === "cancelled" && (
+              <Notice>
+                已取消待收。取消待收不会自动退款，请核对已退款金额后再记账。
+              </Notice>
+            )}
+            {managed &&
+              onReceive &&
+              ["received", "partial"].includes(managed.receipt_state) && (
+                <Notice
+                  action={
+                    <button
+                      type="button"
+                      className="ghost small"
+                      onClick={() => onReceive(managed.id)}
+                    >
+                      查看收货与退货记录
+                    </button>
+                  }
+                >
+                  实物退货请先核对收货批次。下方退款只改账，不会扣库存。
+                </Notice>
+              )}
             <div className="order-detail">
               <p>
                 当前选择：{row.date} · {row.payee || "未填写商户"} ·{" "}
@@ -397,6 +428,12 @@ export default function Orders({
                   来源：{row.file}:{row.line}
                 </p>
               )}
+              {managed && (
+                <p>
+                  {status(managed)} ·{" "}
+                  {managed.items.map((i) => i.name).join("、")}
+                </p>
+              )}
               {row.raw && (
                 <details>
                   <summary>查看原始交易和明细</summary>
@@ -405,22 +442,45 @@ export default function Orders({
               )}
             </div>
             {managed &&
-              onReceive &&
               ["pending", "partial"].includes(managed.receipt_state) && (
-                <Notice
-                  action={
-                    <button
-                      type="button"
-                      className="ghost small"
-                      onClick={() => onReceive(managed.id)}
-                    >
-                      去确认收货
-                    </button>
-                  }
-                >
-                  这笔订单还有商品待收货。实际到货后可在收货流程中一并处理待付款。
-                </Notice>
+                <>
+                  <Notice
+                    action={
+                      onReceive && (
+                        <button
+                          type="button"
+                          className="ghost small"
+                          onClick={() => onReceive(managed.id)}
+                        >
+                          已到货，去收货
+                        </button>
+                      )
+                    }
+                  >
+                    退款无需先确认收货。仅退款或退差价，直接填写下方表单。商品不再发货时，可另行取消待收，不会自动退款或扣库存。
+                    重复记账请从流水删除误记的那一笔。
+                  </Notice>
+                  {onOrderChanged && !managed.source_changed && (
+                    <OrderCorrections
+                      key={managed.id + managed.items_version}
+                      order={managed}
+                      focusAction="cancel_remaining"
+                      onChanged={onOrderChanged}
+                    />
+                  )}
+                </>
               )}
+          </>
+        )}
+      </div>
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          add();
+        }}
+      >
+        {row ? (
+          <>
             <p className="muted small">
               {KIND_NOTE[kind] ?? ""}
               赔偿等特殊收入请用高级分录。
@@ -533,7 +593,7 @@ export default function Orders({
             disabled={!row || loading}
             onClick={unlink}
           >
-            取消关联
+            取消选择
           </button>
           <button
             type="button"

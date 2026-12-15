@@ -26,6 +26,7 @@ export interface PostingEntry {
   postings: PostingLine[];
 }
 export interface Transaction {
+  grocy_product_ids?: (number | null)[];
   metadata?: Record<string, string>;
   related_order?: {
     key: string;

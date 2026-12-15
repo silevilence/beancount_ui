@@ -25,6 +25,7 @@ import { presetRange } from "./statisticsData";
 import { confirmEntryDates } from "./confirmEntryDates";
 import Diff from "./Diff";
 import { Chip, Empty, Notice, Segmented } from "./ui";
+import { grocyLabel, receiptLabel } from "./orderStatus";
 
 export interface Receipt {
   request_id: string;
@@ -37,6 +38,7 @@ export interface Receipt {
   >;
 }
 export interface ManagedOrder {
+  items_version?: string;
   corrections?: { action: string; reason: string }[];
   id: string;
   source: Order;
@@ -64,12 +66,6 @@ interface Pending {
   uncertain?: boolean;
   claimKey?: string;
 }
-export const receiptLabel: Record<string, string> = {
-  pending: "待收货",
-  partial: "部分收货",
-  received: "已收货",
-  cancelled: "已取消",
-};
 const paymentLabel: Record<string, string> = {
   paid: "已付款",
   partial: "部分结算",
@@ -517,6 +513,7 @@ export default function OrderPage({
             actionLabel="预览账务处理"
             receiptOrders={rows}
             onReceive={openReceipt}
+            onOrderChanged={() => refresh()}
           />
         )}
         {tab === "claim" && (
@@ -816,6 +813,9 @@ export default function OrderPage({
                       )}
                       <div className="inventory-alerts">
                         <Chip>{receiptLabel[r.receipt_state]}</Chip>
+                        <Chip>
+                          {grocyLabel(r.items.map((i) => i.product_id))}
+                        </Chip>
                         <Chip>{orderSyncLabel(r.operations)}</Chip>
                         <Chip>{paymentLabel[r.payment_state]}</Chip>
                       </div>

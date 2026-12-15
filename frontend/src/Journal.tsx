@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
 import type { Journal as JournalView, Transaction } from "./api";
 import { copyRestriction } from "./HistoryFill";
+import { grocyLabel } from "./orderStatus";
 import {
   kindMark,
   kindTone,
@@ -137,6 +138,9 @@ function EntryRow({
             {row.file}:{row.line}
           </span>
 
+          {row.grocy_product_ids && (
+            <span>{grocyLabel(row.grocy_product_ids)}</span>
+          )}
           {row.readonly && <span className="readonly">历史导入只读</span>}
           {!row.readonly && !row.simple && (
             <span>{row.posting_form ? "多行分录" : "复杂分录"}</span>

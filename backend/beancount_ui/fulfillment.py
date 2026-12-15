@@ -1,5 +1,6 @@
 """Durable order items and physical receipt history in the writer's state database."""
 
+import hashlib
 import json
 from decimal import Decimal
 from uuid import NAMESPACE_URL, uuid5
@@ -36,6 +37,8 @@ def initialize(db):
 
 
 def committed(db, result):
+    if deleted := result.get("deleted_order"):
+        db.execute("DELETE FROM fulfillment_orders WHERE id=?", (deleted["id"],))
     for order in result.get("fulfillment", []):
         db.execute(
             "INSERT OR IGNORE INTO fulfillment_orders VALUES (?,?)",
@@ -70,25 +73,59 @@ def order_document(source, items):
     }
 
 
-def guard_edit(db, row, raw):
+def has_receipts(db, key):
+    return db.execute("SELECT 1 FROM receipts WHERE order_id=?", (key,)).fetchone() is not None
+
+
+def guard_edit(db, row, raw, delete_order_id=None):
     key = row["metadata"].get("order-id", row["id"])
-    if (
-        raw != row["raw"]
-        and db.execute("SELECT 1 FROM fulfillment_orders WHERE id=?", (key,)).fetchone()
-    ):
-        raise LedgerError("订单已关联商品或收货，请在订单页显式处理；不能直接更正或删除原记录")
+    stored = db.execute("SELECT payload FROM fulfillment_orders WHERE id=?", (key,)).fetchone()
+    if delete_order_id is not None and (raw or key != delete_order_id or not stored):
+        raise LedgerError("待删除的订单与所选交易不一致，请刷新后重新选择")
+    if not stored or raw == row["raw"]:
+        return None
+    doc = json.loads(stored["payload"])
+    if doc["source"]["raw"] != row["raw"]:
+        raise LedgerError("原购买记录已变化，请在订单页核对")
+    if has_receipts(db, key) or doc["cancelled"]:
+        raise LedgerError("已有收货或取消记录，请在「订单与收货」中核对历史并显式处理")
+    if delete_order_id is None:
+        raise LedgerError("订单已关联收货明细，请在编辑中更正商品，或在订单页显式处理后再改账")
+    return doc
 
 
 class Fulfillment:
     def __init__(self, writer):
         self.writer = writer
 
-    def list(self):
+    def journal_rows(self, rows):
+        """Add current product links without mutating the cached ledger snapshot."""
+        if not any("order-id" in row["metadata"] for row in rows):
+            return rows
+        result = []
+        with self.writer.database() as db:
+            for row in rows:
+                if key := row["metadata"].get("order-id"):
+                    stored = db.execute(
+                        "SELECT payload FROM fulfillment_orders WHERE id=?", (key,)
+                    ).fetchone()
+                    if stored:
+                        items = json.loads(stored["payload"])["items"]
+                        row = row | {"grocy_product_ids": [i["product_id"] for i in items]}
+                result.append(row)
+        return result
+
+    def list(self, order_id=None):
         with self.writer.guard(), self.writer.database() as db:
             snapshot = self.writer.ledger.refresh()
             current = {r["key"]: r for r in orders(snapshot)} if not snapshot.errors else {}
             result = []
-            for row in db.execute("SELECT * FROM fulfillment_orders ORDER BY rowid DESC"):
+            rows = (
+                db.execute("SELECT * FROM fulfillment_orders WHERE id=?", (order_id,))
+                if order_id is not None
+                else db.execute("SELECT * FROM fulfillment_orders ORDER BY rowid DESC")
+            )
+            for row in rows:
                 doc = json.loads(row["payload"])
                 live = current.get(doc["id"])
                 receipts = [
@@ -151,6 +188,7 @@ class Fulfillment:
                     | {
                         "source": source,
                         "items": items,
+                        "items_version": hashlib.sha256(json.dumps(items).encode()).hexdigest(),
                         "receipts": receipts,
                         "receipt_state": state,
                         "payment_state": payment,

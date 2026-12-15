@@ -108,6 +108,17 @@ def orders(snapshot):
     return result
 
 
+def possible_duplicate(source, purchases):
+    fields = ("date", "payee", "narration", "account", "currency", "note")
+    return any(
+        other["key"] != source["key"]
+        and other["identified"]
+        and all(other[field] == source[field] for field in fields)
+        and Decimal(other["total"]) == Decimal(source["total"])
+        for other in purchases
+    )
+
+
 def guard_order_edit(snapshot, row, raw):
     if raw == row["raw"]:
         return

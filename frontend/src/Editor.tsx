@@ -37,6 +37,9 @@ import { expenseGroups, fundingGroups, money, shanghaiToday } from "./format";
 import { Notice } from "./ui";
 import { requestId } from "./requestId";
 import { confirmEntryDates } from "./confirmEntryDates";
+import OrderCorrections from "./OrderCorrections";
+import type { ManagedOrder } from "./OrderPage";
+import { grocyLabel, receiptLabel } from "./orderStatus";
 
 export const PENDING_KEY = "beancount-ui.pending-save.v1";
 
@@ -115,6 +118,7 @@ interface Preview {
 }
 
 interface SaveRequest {
+  delete_order_id?: string;
   order?: DraftItem["order"];
   request_id: string;
   revision: string;
@@ -158,6 +162,7 @@ export default function Editor({
   onClose,
   onSaved,
   onIncomeDays,
+  onOpenOrder,
   initialPurchase,
   initialInventory,
   copyFrom,
@@ -168,6 +173,7 @@ export default function Editor({
   onClose: () => void;
   onSaved: () => Promise<void>;
   onIncomeDays?: () => void;
+  onOpenOrder?: (id: string) => void;
   initialPurchase?: PurchaseItem;
   initialInventory?: InventoryData;
   copyFrom?: Transaction;
@@ -264,6 +270,38 @@ export default function Editor({
   const [accounts, setAccounts] = useState(journal.accounts);
   const [accountError, setAccountError] = useState("");
   const op = pending.current?.request.operation || operation;
+  const orderId = !restored.current && row?.metadata?.["order-id"];
+  const [managed, setManaged] = useState<ManagedOrder | null>();
+  const [orderError, setOrderError] = useState("");
+  const [reloadOrder, setReloadOrder] = useState(0);
+  useEffect(() => {
+    if (!orderId) return;
+    let active = true;
+    setOrderError("");
+    api<ManagedOrder[]>(
+      `/fulfillment/orders?order_id=${encodeURIComponent(orderId)}`,
+    )
+      .then((orders) => {
+        if (active) setManaged(orders.find((o) => o.id === orderId) ?? null);
+      })
+      .catch((error) => {
+        if (active) setOrderError(String(error));
+      });
+    return () => {
+      active = false;
+    };
+  }, [orderId, reloadOrder]);
+  const loadingOrder = orderId && managed === undefined;
+  const changedOrder =
+    managed && (managed.source_changed || managed.source.id !== row?.id);
+  const deleteBlock =
+    managed &&
+    (managed.source.events?.length
+      ? "已有结算或退款，请先核对并撤销关联的账务记录。"
+      : managed.receipts.length ||
+          managed.items.some((i) => Number(i.cancelled) > 0)
+        ? "已有收货或取消记录。请在「订单与收货」核对历史，再处理误录。"
+        : "");
   const { config: businessConfig, error: configError } = useBusinessConfig(
     op === "create",
   );
@@ -389,7 +427,7 @@ export default function Editor({
         ...(composed
           ? { raw: composed.raw }
           : operation === "delete"
-            ? {}
+            ? { delete_order_id: managed?.id }
             : recordTemplate
               ? {
                   values: inputValues(recordTemplate, values, fields.date),
@@ -614,17 +652,19 @@ export default function Editor({
           </h2>
         </div>
         <div className="editor-side">
-          <ol className="steps" aria-label="录入步骤">
-            {["填写", "预览校验", "写入"].map((name, index) => (
-              <li
-                key={name}
-                className={index + 1 <= step ? "done" : ""}
-                aria-current={index + 1 === step ? "step" : undefined}
-              >
-                {name}
-              </li>
-            ))}
-          </ol>
+          {!(op === "edit" && managed) && (
+            <ol className="steps" aria-label="录入步骤">
+              {["填写", "预览校验", "写入"].map((name, index) => (
+                <li
+                  key={name}
+                  className={index + 1 <= step ? "done" : ""}
+                  aria-current={index + 1 === step ? "step" : undefined}
+                >
+                  {name}
+                </li>
+              ))}
+            </ol>
+          )}
           <button
             className="ghost small"
             onClick={() => void leave()}
@@ -659,11 +699,102 @@ export default function Editor({
           取消未保存请求
         </button>
       )}
-      {op === "delete" ? (
+      {orderError ? (
+        <Notice
+          tone="error"
+          action={
+            <button onClick={() => setReloadOrder((v) => v + 1)}>
+              重新读取
+            </button>
+          }
+        >
+          读取订单失败。{orderError}
+        </Notice>
+      ) : loadingOrder ? (
+        <p>正在核对商品关联…</p>
+      ) : changedOrder ? (
+        <Notice tone="warn">原购买记录已变化，请关闭并刷新账本后核对。</Notice>
+      ) : (
+        managed && (
+          <section className="file-card">
+            <h3>
+              {managed.source.payee} · {managed.source.narration} ·{" "}
+              {money(managed.source.total, managed.source.currency)}
+            </h3>
+            <p>
+              {receiptLabel[managed.receipt_state]} ·{" "}
+              {grocyLabel(managed.items.map((i) => i.product_id))} · {row?.file}
+              :{row?.line}
+            </p>
+            {managed.items.map((i) => (
+              <p key={i.id} className="muted small">
+                {i.name} × {i.quantity} {i.unit} · 已收 {i.received} · 待收{" "}
+                {i.remaining}
+                {i.product_id ? ` · Grocy #${i.product_id}` : ""}
+              </p>
+            ))}
+            {op === "edit" ? (
+              <>
+                {managed.items.some(
+                  (i) => Number(i.remaining) > 0 && Number(i.received) === 0,
+                ) ? (
+                  <>
+                    <p>
+                      可补选、更换或解除未收货商品的关联。保存只更新这笔订单，确认收货时才入库。
+                    </p>
+                    <OrderCorrections
+                      order={managed}
+                      focusAction="replace_unreceived"
+                      onChanged={async () => {
+                        setReloadOrder((v) => v + 1);
+                        await onSaved();
+                      }}
+                    />
+                  </>
+                ) : (
+                  <Notice>
+                    没有可直接修改的未收货商品。请到「订单与收货」核对收货和取消记录。
+                  </Notice>
+                )}
+                <details>
+                  <summary>查看原始交易</summary>
+                  <pre className="raw-block">{row?.raw}</pre>
+                </details>
+                <p className="muted small">
+                  如需改账，请先到「订单与收货」核对并解除收货管理。
+                </p>
+              </>
+            ) : deleteBlock ? (
+              <Notice tone="warn">{deleteBlock}</Notice>
+            ) : (
+              <p>删除误记会同时移除本单的待收明细，不会退款或改动实际库存。</p>
+            )}
+            {onOpenOrder &&
+              (deleteBlock ||
+                (op === "edit" && managed.receipts.length > 0)) && (
+                <button
+                  className="ghost small"
+                  onClick={() => {
+                    onClose();
+                    onOpenOrder(managed.id);
+                  }}
+                >
+                  查看这笔订单的收货与更正记录
+                </button>
+              )}
+          </section>
+        )
+      )}
+      {loadingOrder ||
+      orderError ||
+      changedOrder ||
+      (op === "edit" && managed) ? null : op === "delete" ? (
         <>
-          <p className="muted">
-            将从原文件移除此交易，其他记录保留。请核对原文和下面的差异。
-          </p>
+          {!deleteBlock && (
+            <p className="muted">
+              将从原文件移除此交易，其他记录保留。请核对原文和下面的差异。
+            </p>
+          )}
           <pre className="raw-block">
             {row?.raw || "请核对已保存的删除预览。"}
           </pre>
@@ -1064,13 +1195,18 @@ export default function Editor({
           )}
         </FormContainer>
       )}
-      {op === "delete" && !uncertain && (
-        <div className="editor-actions">
-          <button disabled={busy} onClick={() => void makePreview()}>
-            预览删除影响
-          </button>
-        </div>
-      )}
+      {op === "delete" &&
+        !uncertain &&
+        !loadingOrder &&
+        !changedOrder &&
+        !deleteBlock &&
+        !orderError && (
+          <div className="editor-actions">
+            <button disabled={busy} onClick={() => void makePreview()}>
+              预览删除影响
+            </button>
+          </div>
+        )}
       {preview && (
         <section className="preview">
           {preview.warnings?.map((w) => (

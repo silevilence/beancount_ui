@@ -1,10 +1,15 @@
 from uuid import uuid4
 
 import pytest
+from beancount_ui.app import create_app
 from beancount_ui.fulfillment import Fulfillment
 from beancount_ui.grocy import Grocy, GrocyInput
+from beancount_ui.ledger import LedgerError
 from beancount_ui.models import OrderInput
+from beancount_ui.order_corrections import CorrectionInput, OrderCorrections
 from beancount_ui.writer import Writer
+from fastapi.testclient import TestClient
+from test_fulfillment import receipt
 from test_writer import mutation
 
 
@@ -72,6 +77,122 @@ def test_purchase_snapshot_only_after_commit(ledger, linked_purchase):
     assert item["quantity"] == "2" and item["factor"] == "12" and item["unit_price"] == "5"
     assert item["received"] == "0"
     assert (writer.state / "grocy-bindings.locked").exists()
+
+
+def test_delete_only_unlinked_duplicate(ledger, linked_purchase):
+    request, _ = linked_purchase
+    writer = Writer(ledger)
+    plain = mutation(ledger, entry=None, order=request.order.model_copy(update={"items": []}))
+    writer.commit(writer.preview(plain)["request_id"])
+    request.revision = ledger.refresh().revision
+    duplicate = writer.preview(request)
+    assert "可能重复记账" in duplicate["warnings"][0]
+    writer.commit(duplicate["request_id"])
+    service = Fulfillment(writer)
+    rows = service.list()
+    assert len(rows) == 2
+    original = next(row for row in rows if not row["items"][0].get("product_id"))
+    client = TestClient(create_app(ledger.settings))
+    assert client.get("/api/fulfillment/orders", params={"order_id": original["id"]}).json() == [
+        original
+    ]
+    journal = client.get("/api/journal?day=2026-09-30").json()
+    assert {
+        row["metadata"]["order-id"]: row["grocy_product_ids"]
+        for row in journal["transactions"]
+        if "order-id" in row["metadata"]
+    } == {row["id"]: [row["items"][0]["product_id"]] for row in rows}
+    deletion = delete_order(ledger, original)
+    with pytest.raises(LedgerError, match="不一致"):
+        writer.preview(deletion.model_copy(update={"delete_order_id": rows[0]["id"]}))
+    preview = writer.preview(deletion)
+    assert len(service.list()) == 2
+    assert preview["deleted_order"]["id"] == original["id"]
+    assert "未关联 Grocy" in preview["warnings"][0]
+    writer.commit(preview["request_id"])
+    Writer(ledger).commit(preview["request_id"])
+    (remaining,) = service.list()
+    assert remaining["items"][0]["product_id"] == 1 and not remaining["source_changed"]
+    assert service.purchase_quantities(request.order.items[0].instance_id)["1"]["pending"] == "24"
+
+
+def delete_order(ledger, doc):
+    return mutation(
+        ledger,
+        operation="delete",
+        transaction_id=doc["source"]["id"],
+        delete_order_id=doc["id"],
+        entry=None,
+    )
+
+
+@pytest.mark.parametrize("change", ["receive", "link", "cancel_remaining", "release"])
+def test_delete_rechecks_order_after_preview(ledger, linked_purchase, change):
+    request, _ = linked_purchase
+    writer = Writer(ledger)
+    plain = mutation(ledger, entry=None, order=request.order.model_copy(update={"items": []}))
+    writer.commit(writer.preview(plain)["request_id"])
+    service = Fulfillment(writer)
+    (order,) = service.list()
+    preview = writer.preview(delete_order(ledger, order))
+    before = ledger.refresh().revision
+    if change == "receive":
+        service.receive(receipt(order))
+    else:
+        item_id = order["items"][0]["id"]
+        replacement = request.order.items[0].model_dump(mode="json") | {"id": item_id}
+        OrderCorrections(writer).apply(
+            CorrectionInput(
+                request_id=uuid4(),
+                order_id=order["id"],
+                item_id=item_id,
+                reason="核对订单后更正",
+                action="replace_unreceived" if change == "link" else change,
+                replacement=replacement if change == "link" else None,
+            )
+        )
+    with pytest.raises(LedgerError, match="预览后"):
+        writer.commit(preview["request_id"])
+    assert ledger.refresh().revision == before
+    if change == "link":
+        (updated,) = service.list()
+        assert updated["items"][0]["product_id"] == 1 and not updated["operations"]
+        assert "Grocy #1" in writer.preview(delete_order(ledger, updated))["warnings"][0]
+        with pytest.raises(LedgerError, match="状态已变化"):
+            OrderCorrections(writer).apply(
+                CorrectionInput(
+                    request_id=uuid4(),
+                    order_id=order["id"],
+                    item_id=item_id,
+                    items_version=order["items_version"],
+                    action="cancel_remaining",
+                    reason="旧页面取消待收",
+                )
+            )
+    if change in ("receive", "cancel_remaining"):
+        with pytest.raises(LedgerError, match="收货|取消"):
+            writer.preview(delete_order(ledger, order))
+
+
+def test_pending_order_deletion_recovers_after_ledger_write(ledger, linked_purchase, monkeypatch):
+    request, _ = linked_purchase
+    writer = Writer(ledger)
+    writer.commit(writer.preview(request)["request_id"])
+    (order,) = Fulfillment(writer).list()
+    preview = writer.preview(delete_order(ledger, order))
+    write = writer.write_part
+
+    def interrupted(*args):
+        write(*args)
+        raise OSError("interrupted")
+
+    monkeypatch.setattr(writer, "write_part", interrupted)
+    with pytest.raises(OSError, match="interrupted"):
+        writer.commit(preview["request_id"])
+    recovered = Writer(ledger)
+    assert not Fulfillment(recovered).list()
+    assert recovered.commit(preview["request_id"])["status"] == "done"
+    assert ledger.refresh().revision == preview["revision"]
 
 
 def test_product_conversion_or_disappearance_blocks_commit(ledger, linked_purchase):

@@ -191,8 +191,8 @@ def create_app(settings: Settings | None = None, access: Access | None = None):
         return ManualStock(get_writer()).commit(str(request.request_id))
 
     @app.get("/api/fulfillment/orders")
-    def fulfillment_orders():
-        return Fulfillment(get_writer()).list()
+    def fulfillment_orders(order_id: str | None = None):
+        return Fulfillment(get_writer()).list(order_id)
 
     @app.get("/api/fulfillment/corrections/inspect")
     def inspect_correction(order_id: str, receipt_id: str):
@@ -391,6 +391,7 @@ def create_app(settings: Settings | None = None, access: Access | None = None):
     def journal(day: date | None = None, payee: str = "", narration: str = "", account: str = ""):
         with get_writer().guard():
             result = daily_view(get_ledger(), day, payee, narration, account)
+            result["transactions"] = Fulfillment(get_writer()).journal_rows(result["transactions"])
             result["sync"] = get_sync().status().get("sync", "已保存 · 尚未接入")
             return result
 

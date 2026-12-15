@@ -68,6 +68,141 @@ function fill() {
   });
 }
 
+it("已收货订单删除前直接提示并能定位到原单", async () => {
+  const row = { ...complexRow, metadata: { "order-id": "received" } };
+  const open = vi.fn();
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (path: string) =>
+      path.includes("/journal")
+        ? ok(journal)
+        : ok([
+            {
+              id: "received",
+              source: { ...row, total: "60.90", currency: "CNY" },
+              items: [
+                {
+                  ...blankItem(),
+                  name: "米饭",
+                  received: "1",
+                  remaining: "0",
+                  cancelled: "0",
+                },
+              ],
+              receipts: [{ request_id: "receipt" }],
+              receipt_state: "received",
+            },
+          ]),
+    ),
+  );
+  render(
+    <Editor
+      journal={journal}
+      row={row}
+      operation="delete"
+      onOpenOrder={open}
+      onClose={vi.fn()}
+      onSaved={vi.fn()}
+    />,
+  );
+  await screen.findByText(/已有收货或取消记录/);
+  expect(screen.queryByText("预览删除影响")).toBeNull();
+  fireEvent.click(screen.getByText("查看这笔订单的收货与更正记录"));
+  expect(open).toHaveBeenCalledWith("received");
+});
+
+it.each(["edit", "delete"] as const)(
+  "从流水 %s 只处理所选待收订单",
+  async (operation) => {
+    const row = { ...complexRow, metadata: { "order-id": "plain" } };
+    const item = {
+      ...blankItem(),
+      name: "速食米饭",
+      received: "0",
+      remaining: "1",
+      cancelled: "0",
+    };
+    const order = {
+      id: "plain",
+      source: { ...row, currency: "CNY", total: "60.90" },
+      items: [item],
+      receipts: [],
+      receipt_state: "pending",
+    };
+    const requests: { path: string; body: Record<string, unknown> }[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (path: string, options?: RequestInit) => {
+        if (path.includes("/journal")) return ok(journal);
+        if (path.endsWith("/fulfillment/orders?order_id=plain"))
+          return ok([order]);
+        if (path.endsWith("/grocy/inventory"))
+          return ok({
+            instance_id: "grocy",
+            conversions: [],
+            units: [{ id: 2, name: "盒" }],
+            products: [
+              { id: 8, name: "米饭", qu_id_stock: 2, qu_id_purchase: 2 },
+            ],
+          });
+        const body = JSON.parse(String(options?.body));
+        requests.push({ path, body });
+        if (path.endsWith("/preview"))
+          return ok({
+            request_id: body.request_id,
+            diffs: {},
+            warnings: ["同时删除待收明细"],
+          });
+        return ok({ message: "商品关联已保存" });
+      }),
+    );
+    render(
+      <Editor
+        journal={journal}
+        row={row}
+        operation={operation}
+        onClose={vi.fn()}
+        onSaved={vi.fn()}
+      />,
+    );
+    await screen.findByText(/未关联 Grocy/);
+    if (operation === "delete") {
+      fireEvent.click(screen.getByText("预览删除影响"));
+      await screen.findByText("同时删除待收明细");
+      expect(requests[0].body).toMatchObject({
+        operation,
+        transaction_id: row.id,
+        delete_order_id: "plain",
+      });
+      return;
+    }
+    expect(screen.queryByText("预览并校验")).toBeNull();
+    fireEvent.click(screen.getByText("读取 Grocy 产品"));
+    await screen.findByRole("option", { name: "米饭" });
+    fireEvent.change(screen.getByLabelText("关联 Grocy 产品"), {
+      target: { value: "8" },
+    });
+    fireEvent.click(screen.getByText("保存商品与 Grocy 关联"));
+    fireEvent.click(screen.getByText("确认继续"));
+    await screen.findByText("商品关联已保存");
+    expect(requests).toHaveLength(1);
+    expect(requests[0]).toMatchObject({
+      path: "/api/fulfillment/corrections",
+      body: {
+        order_id: "plain",
+        action: "replace_unreceived",
+        item_id: item.id,
+        replacement: {
+          id: item.id,
+          product_id: 8,
+          allocated_amount: "60.90",
+          currency: "CNY",
+        },
+      },
+    });
+  },
+);
+
 it("金额失焦去除空白和千位逗号，预览提交规范化字符串", async () => {
   const { requests } = setup();
   fill();

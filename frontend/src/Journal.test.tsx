@@ -45,6 +45,19 @@ function show(row: Transaction) {
   );
 }
 
+it("流水区分只跟踪收货和部分关联库存的购买", () => {
+  const row = {
+    ...settlement,
+    related_order: null,
+    metadata: { "order-id": "purchase" },
+  };
+  const view = show({ ...row, grocy_product_ids: [null] });
+  expect(screen.getByText("未关联 Grocy")).toBeVisible();
+  view.unmount();
+  show({ ...row, grocy_product_ids: [null, 8] });
+  expect(screen.getByText("部分关联 Grocy #8")).toBeVisible();
+});
+
 it("还款卡片展示冲减的负债金额，手续费和抵扣单列在分录中", () => {
   show({
     ...settlement,

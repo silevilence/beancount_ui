@@ -134,6 +134,7 @@ class Mutation(BaseModel):
     layout_version: str | None = None
     claim_order: Literal["paid", "deferred"] | None = None
     claim_items: list[ItemInput] | None = None
+    delete_order_id: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class CommitInput(BaseModel):
