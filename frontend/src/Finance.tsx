@@ -72,7 +72,7 @@ function currencyOptions(accounts: Journal["accounts"]): string[] {
   return options;
 }
 
-const blankForm = {
+export const blankFinanceForm = {
   kind: "transfer",
   account: "",
   target: "",
@@ -82,9 +82,13 @@ const blankForm = {
   fee_account: "",
   note: "",
 };
-export type FinanceForm = typeof blankForm & {
+export type FinanceFields = Omit<typeof blankFinanceForm, "kind"> & {
+  date?: string;
+};
+export type FinanceForm = FinanceFields & {
+  kind: string;
   // 核对余额与转账用途不同，保留另一份尚未提交的表单。
-  otherMode?: Omit<typeof blankForm, "kind">;
+  otherMode?: FinanceFields;
 };
 
 export default function Finance({
@@ -105,7 +109,7 @@ export default function Finance({
   onFormChange?: (form: FinanceForm) => void;
 }) {
   const [localForm, setLocalForm] = useState<FinanceForm>({
-    ...blankForm,
+    ...blankFinanceForm,
     kind: fixedKind ?? "transfer",
   });
   const form = savedForm ?? localForm;
@@ -118,12 +122,12 @@ export default function Finance({
   const spec = BUSINESS[form.kind];
   const currencies = currencyOptions(accounts);
 
-  function change(key: keyof typeof blankForm, value: string) {
+  function change(key: keyof typeof blankFinanceForm, value: string) {
     let next = { ...form, [key]: value };
     if (key === "kind" && (value === "balance") !== (form.kind === "balance")) {
       const { kind, otherMode, ...currentFields } = form;
       next = {
-        ...blankForm,
+        ...blankFinanceForm,
         account: form.account,
         currency: form.currency,
         ...otherMode,

@@ -387,6 +387,139 @@ it("淘宝订单处理默认今天，不沿用零笔草稿中旧的日常录入�
   }
 });
 
+it("上次转账入账后，次日打开空白日常补记不再提示改用今天", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    vi.setSystemTime(new Date("2026-09-29T12:00:00+08:00"));
+    const mounted = setup();
+    fireEvent.click(
+      screen.getByRole("button", { name: /转账 \/ 还款 \/ 余额/ }),
+    );
+    fireEvent.change(screen.getByLabelText("转出账户"), {
+      target: { value: "Assets:Cash" },
+    });
+    fireEvent.change(screen.getByLabelText("转入 / 还款账户"), {
+      target: { value: "Assets:Cash" },
+    });
+    fireEvent.change(screen.getByLabelText("转入金额"), {
+      target: { value: "20" },
+    });
+    fireEvent.click(screen.getByText("生成分录"));
+    fireEvent.click(await screen.findByText("将转账加入草稿"));
+    fireEvent.click(screen.getByText("整批预览并校验"));
+    fireEvent.click(await screen.findByText("确认整批入账"));
+    await screen.findByText(/整批已入账/);
+    mounted.unmount();
+    vi.setSystemTime(new Date("2026-09-30T12:00:00+08:00"));
+    render(
+      <BatchEditor {...props} journal={{ ...journal, date: "2026-09-30" }} />,
+    );
+    expect(tray().getByText("0 笔")).toBeInTheDocument();
+    expect(screen.queryByText("新记录改用今天")).not.toBeInTheDocument();
+    expect(screen.getByLabelText("补记日期")).toHaveValue("2026-09-30");
+    fireEvent.click(
+      screen.getByRole("button", { name: /转账 \/ 还款 \/ 余额/ }),
+    );
+    expect(screen.getByLabelText("转入金额")).toHaveValue("");
+    expect(screen.getByLabelText("转出账户")).toHaveValue("Assets:Cash");
+    expect(screen.getByLabelText("交易日期")).toHaveValue("2026-09-30");
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it.each(["转账", "余额断言"])(
+  "旧版本未完成的%s保留原日期，不影响空白日常补记",
+  async (mode) => {
+    const fields = {
+      account: "Assets:Cash",
+      amount: "77",
+      target: "",
+      currency: "CNY",
+      fee: "0",
+      fee_account: "",
+      note: "",
+    };
+    const { requests } = setup({
+      form: {
+        ...base,
+        amount: "",
+        note: "",
+        payee: "",
+        narration: "",
+        date: "2026-09-28",
+      },
+      items: [],
+      financeForm:
+        mode === "转账"
+          ? { ...fields, kind: "transfer" }
+          : { ...fields, kind: "transfer", amount: "", otherMode: fields },
+    });
+    expect(screen.getByLabelText("补记日期")).toHaveValue(journal.date);
+    fillDaily("3");
+    fireEvent.click(
+      screen.getByRole("button", { name: /转账 \/ 还款 \/ 余额/ }),
+    );
+    if (mode === "余额断言")
+      fireEvent.click(screen.getByRole("button", { name: mode }));
+    expect(
+      screen.getByLabelText(/交易日期|核对日期（当日开始时）/),
+    ).toHaveValue("2026-09-28");
+    expect(screen.getByLabelText(/转入金额|预期余额/)).toHaveValue("77");
+    fireEvent.click(
+      screen.getByText(mode === "转账" ? "生成分录" : "核对差额"),
+    );
+    await act(async () => {});
+    expect(
+      requests.find(({ url }) => url.endsWith("/finance/compose"))?.body,
+    ).toMatchObject({
+      date: "2026-09-28",
+      amount: "77",
+    });
+    const saved = JSON.parse(localStorage.getItem(draftKey(journal))!);
+    expect(saved.items[0].entry.date).toBe(journal.date);
+  },
+);
+
+it("空白补记跨天自动跟随今天", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    vi.setSystemTime(new Date("2026-09-29T23:59:00+08:00"));
+    setup();
+    await act(async () => {});
+    vi.setSystemTime(new Date("2026-09-30T00:01:00+08:00"));
+    fireEvent.focus(window);
+    await act(async () => {});
+    expect(screen.queryByText("新记录改用今天")).not.toBeInTheDocument();
+    expect(screen.getByLabelText("补记日期")).toHaveValue("2026-09-30");
+    fillDaily("12");
+    const saved = JSON.parse(localStorage.getItem(draftKey(journal))!);
+    expect(saved.items[0].entry.date).toBe("2026-09-30");
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it.each(["补记日期", "实付金额"])("跨天保留已经填写的%s", async (field) => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    vi.setSystemTime(new Date("2026-09-29T23:59:00+08:00"));
+    setup();
+    fireEvent.change(screen.getByLabelText(field), {
+      target: { value: field === "补记日期" ? "2026-09-28" : "2" },
+    });
+    vi.setSystemTime(new Date("2026-09-30T00:01:00+08:00"));
+    fireEvent.focus(window);
+    await act(async () => {});
+    expect(screen.getByLabelText("补记日期")).toHaveValue(
+      field === "补记日期" ? "2026-09-28" : journal.date,
+    );
+    expect(screen.getByText("新记录改用今天")).toBeInTheDocument();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it("重新打开已清空的补记草稿时采用当前工作台日期", () => {
   setup({
     form: {
@@ -792,9 +925,12 @@ it("转账未完成的填写可跨面板恢复，余额断言可就地改日期"
   expect(screen.getByLabelText("核对日期（当日开始时）")).toHaveValue(
     "2026-09-15",
   );
-  expect(JSON.parse(localStorage.getItem(draftKey(journal))!).form.date).toBe(
-    "2026-09-15",
-  );
+  const saved = JSON.parse(localStorage.getItem(draftKey(journal))!);
+  expect(saved.financeForm.date).toBe("2026-09-15");
+  expect(saved.form.date).toBe(base.date);
+  fireEvent.click(screen.getByRole("button", { name: "转账" }));
+  expect(screen.getByLabelText("交易日期")).toHaveValue(base.date);
+  expect(screen.getByLabelText("转入金额")).toHaveValue("77");
 });
 
 it("预览网络中断后重开沿用原批次，服务器拒绝后直接取回第 1 笔", async () => {

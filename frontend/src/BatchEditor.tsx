@@ -20,7 +20,11 @@ import { useEffect, useRef, useState } from "react";
 import { api, ApiError, type Journal, type Transaction } from "./api";
 import Diff from "./Diff";
 import type { EntryFields } from "./Editor";
-import Finance, { type FinanceForm } from "./Finance";
+import Finance, {
+  blankFinanceForm,
+  type FinanceFields,
+  type FinanceForm,
+} from "./Finance";
 import IncomeDays, {
   type IncomeRange,
   type IncomeAccounts,
@@ -139,6 +143,54 @@ const blank = (date: string): EntryFields => ({
   note: "",
 });
 
+function hasEntryInput(draft: Draft) {
+  const { form } = draft;
+  return !!(
+    draft.recalling ||
+    form.amount ||
+    form.payee ||
+    form.narration ||
+    form.note ||
+    form.splits?.length ||
+    draft.purchaseItems?.length ||
+    draft.advancedRaw ||
+    draft.postingLines?.some((p) => p.account || p.amount || p.note) ||
+    Object.values(draft.templateValues || {}).some(Boolean)
+  );
+}
+
+// 旧版转账和余额核对共用日常日期。先给未完成的填写留住原日期，再更新空表单。
+function refreshBlankDates(
+  draft: Draft,
+  day: string,
+  previous?: string,
+): Draft {
+  const { form, financeForm } = draft;
+  const canRefresh = !draft.pending && !draft.items.length;
+  const followsDay = (date?: string) =>
+    canRefresh && (!previous || date === previous);
+  function financeDate(fields: FinanceFields) {
+    if (fields.amount || fields.note || (fields.fee && fields.fee !== "0"))
+      return fields.date ?? form.date;
+    return followsDay(fields.date) ? day : fields.date;
+  }
+  return {
+    ...draft,
+    form:
+      followsDay(form.date) && !hasEntryInput(draft)
+        ? { ...form, date: day }
+        : form,
+    financeForm: financeForm && {
+      ...financeForm,
+      date: financeDate(financeForm),
+      otherMode: financeForm.otherMode && {
+        ...financeForm.otherMode,
+        date: financeDate(financeForm.otherMode),
+      },
+    },
+  };
+}
+
 const ORDERS: Record<string, string> = {
   paid: "淘宝直接付款",
   deferred: "淘宝先挂待付款负债",
@@ -234,24 +286,7 @@ export default function BatchEditor({
         typeof value.form.date !== "string"
       )
         throw new Error("草稿格式无效，请保留浏览器存储并核对");
-      // 已清空的上次录入只保留账户等默认值；真实草稿和待确认请求不改日期。
-      if (
-        !value.pending &&
-        !value.items.length &&
-        !value.financeForm?.amount &&
-        !value.financeForm?.otherMode?.amount &&
-        !value.form.amount &&
-        !value.form.payee &&
-        !value.form.narration &&
-        !value.form.note &&
-        !value.form.splits?.length &&
-        !value.advancedRaw &&
-        !value.postingLines?.some((p) => p.account || p.amount || p.note) &&
-        !Object.values(value.templateValues || {}).some(Boolean)
-      ) {
-        value.form = { ...value.form, date: journal.date };
-      }
-      return { text, value, error: "" };
+      return { text, value: refreshBlankDates(value, journal.date), error: "" };
     } catch (e) {
       return {
         text: null,
@@ -262,6 +297,13 @@ export default function BatchEditor({
   });
   const original = useRef(initial.text);
   const [draft, setDraft] = useState<Draft>(initial.value);
+  const previousToday = useRef(today);
+  useEffect(() => {
+    const previous = previousToday.current;
+    if (previous === today) return;
+    previousToday.current = today;
+    setDraft((current) => refreshBlankDates(current, today, previous));
+  }, [today]);
   const business = draft.business || "ordinary";
   const recordTemplate = businessConfig?.layout.routes[business]?.template;
   const kind = businessKind(business, businessConfig?.layout.routes[business]);
@@ -286,16 +328,15 @@ export default function BatchEditor({
       ? orderDate
       : task === "income"
         ? (incomeRange?.end ?? today)
-        : draft.form.date;
-  const accountDay =
-    task === "orders" || task === "income"
-      ? activeDate
-      : templateDay(
-          task === "daily" ? recordTemplate : null,
-          draft.templateValues || {},
-          draft.form.date,
-          businessConfig?.write_day || journal.date,
-        );
+        : task === "transfer"
+          ? (draft.financeForm?.date ?? draft.form.date)
+          : draft.form.date;
+  const accountDay = templateDay(
+    task === "daily" ? recordTemplate : null,
+    draft.templateValues || {},
+    activeDate,
+    businessConfig?.write_day || journal.date,
+  );
   const [error, setError] = useState(initial.error);
   const [message, setMessage] = useState("");
   const { confirm, actionDialog } = useActionDialog();
@@ -345,6 +386,16 @@ export default function BatchEditor({
     }
   }
   function change(name: keyof EntryFields, value: string) {
+    if (name === "date" && task === "transfer") {
+      update({
+        ...draft,
+        financeForm: {
+          ...(draft.financeForm ?? blankFinanceForm),
+          date: value,
+        },
+      });
+      return;
+    }
     update({
       ...draft,
       form: {
@@ -1091,16 +1142,28 @@ export default function BatchEditor({
           {task === "transfer" && (
             <fieldset disabled={locked}>
               <Finance
-                date={draft.form.date}
+                date={activeDate}
                 onDateChange={(date) => change("date", date)}
                 savedForm={draft.financeForm}
                 onFormChange={(financeForm) =>
-                  update({ ...draft, financeForm })
+                  update({
+                    ...draft,
+                    financeForm: {
+                      ...financeForm,
+                      date: financeForm.date ?? draft.form.date,
+                    },
+                  })
                 }
                 accounts={accounts}
                 onAdd={(item) =>
                   update({
                     ...draft,
+                    financeForm: draft.financeForm && {
+                      ...draft.financeForm,
+                      amount: "",
+                      fee: "0",
+                      note: "",
+                    },
                     items: [
                       ...draft.items,
                       {

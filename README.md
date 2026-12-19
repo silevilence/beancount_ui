@@ -32,7 +32,7 @@ uv run uvicorn beancount_ui.app:create_app --factory --host 127.0.0.1 --port 800
 另一终端运行 `npm --prefix frontend run dev`，访问 http://127.0.0.1:5173。
 后端健康检查 http://127.0.0.1:8000/api/health，API 调试文档 http://127.0.0.1:8000/docs。
 Vite 代理 `/api`，无需跨域配置。默认仅监听本机；已提供单用户认证，私网部署按 [同步与访问说明](docs/github-sync.md) 配置，外网通过受保护的 HTTPS 入口转发，见[部署说明](docs/deployment.md)。
-日期使用 Asia/Shanghai；用户选中的补记日期不会在午夜自动切换。
+日期使用 Asia/Shanghai。空白补记默认跟随今天跨天更新，手选的历史日期、未完成的录入和已有草稿保留原日期。
 
 依赖精确版本记录于 `uv.lock`、`frontend/package-lock.json`。生产前端资源由 `npm --prefix frontend run build` 生成。
 普通 CI 直接在 Windows / Linux 执行以下检查，不需要容器、个人账本或 GitHub 凭据。
