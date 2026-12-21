@@ -92,6 +92,9 @@ class Access:
             "/openapi.json",
         }
         public = request.url.path in {"/api/access", "/api/health"}
+        if protected and request.headers.get("authorization", "").startswith("Bearer bcm_"):
+            if not self.authenticated(request):
+                return JSONResponse(status_code=401, content={"detail": "MCP 令牌仅适用于 /mcp"})
         if (
             self.mode == "private"
             and (
@@ -107,7 +110,7 @@ class Access:
                 headers={"WWW-Authenticate": "Bearer"},
             )
         response = await call_next(request)
-        if protected:
+        if protected or request.url.path == "/mcp":
             response.headers["Cache-Control"] = "no-store"
         elif request.url.path in {"/", "/index.html"}:
             # Revalidate the entry document after deployment; hashed assets may be cached.

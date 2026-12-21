@@ -2,6 +2,7 @@ import { useState } from "react";
 import LayoutDialog from "./LayoutDialog";
 import SyncDialog from "./SyncDialog";
 import RecoveryHelp from "./RecoveryHelp";
+import McpSettings from "./McpSettings";
 
 /** One settings entry point; editors keep their existing validation and storage. */
 export default function Settings({
@@ -14,6 +15,7 @@ export default function Settings({
   initialEditor?: string;
 }) {
   const [editor, setEditor] = useState(initialEditor);
+  if (editor === "mcp") return <McpSettings back={() => setEditor("")} />;
   return (
     <section className="settings-page">
       <header className="page-heading">
@@ -35,6 +37,11 @@ export default function Settings({
             管理 GitHub 认证、网络代理和定时备份。立即备份仍可从顶部快捷进入。
           </p>
           <button onClick={() => setEditor("backup")}>编辑备份设置</button>
+        </section>
+        <section className="panel card">
+          <h2>MCP 服务</h2>
+          <p>让外部 Agent 只读查询账本，管理令牌并复制客户端配置。</p>
+          <button onClick={() => setEditor("mcp")}>配置 MCP 服务</button>
         </section>
         <section className="panel card settings-wide">
           <h2>Grocy 连接与入库默认值</h2>

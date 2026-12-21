@@ -32,6 +32,7 @@ from .income import income_days
 from .layout_config import LayoutInput, activate_layout, configuration, preview_layout
 from .ledger import Ledger, LedgerError
 from .manual_stock import ManualStock, StockAction
+from .mcp_service import MCPService
 from .models import BatchMutation, CommitInput, Mutation
 from .order_corrections import CorrectionInput, OrderCorrections
 from .orders import orders
@@ -73,7 +74,8 @@ def create_app(settings: Settings | None = None, access: Access | None = None):
             app.state.stock_reconciler = StockReconciler(get_writer())
             app.state.stock_reconciler.start()
         try:
-            yield
+            async with mcp.server.session_manager.run():
+                yield
         finally:
             if app.state.scheduler:
                 app.state.scheduler.stop()
@@ -133,6 +135,11 @@ def create_app(settings: Settings | None = None, access: Access | None = None):
 
     def get_sync():
         return Sync(get_writer())
+
+    mcp = MCPService(get_ledger)
+    app.add_route("/mcp", mcp, methods=["POST", "GET", "DELETE"], include_in_schema=False)
+    app.get("/api/mcp/config")(mcp.status)
+    app.post("/api/mcp/config")(mcp.save)
 
     def get_grocy():
         return Grocy(get_writer().state)
@@ -313,6 +320,11 @@ def create_app(settings: Settings | None = None, access: Access | None = None):
 
     @app.exception_handler(RequestValidationError)
     async def validation_error(request: Request, exc: RequestValidationError):
+        if request.url.path.startswith(("/api/mcp/", "/api/ai/")):
+            return JSONResponse(
+                status_code=422,
+                content={"detail": "请检查服务地址、名称和参数，不要在地址中填写凭据"},
+            )
         if request.url.path.startswith("/api/layout/"):
             return JSONResponse(
                 status_code=422,
