@@ -1,7 +1,10 @@
+import json
 from datetime import date
 from decimal import Decimal
 
+import httpx
 import pytest
+from beancount_ui.advanced_query import QUERY_REFERENCE
 from beancount_ui.app import create_app
 from beancount_ui.query import daily_view
 from beancount_ui.statistics import StatisticsFilter, periods, statistics, statistics_details
@@ -75,6 +78,66 @@ include "reports.bean"
     )
     assert not ledger.refresh().errors
     return ledger
+
+
+def test_ai_and_mcp_match_booked_reports(report_ledger, monkeypatch):
+    query = QUERY_REFERENCE["monthly_expenses"]
+
+    def respond(request):
+        body = json.loads(request.content)
+        assert "跨年待付款" not in str(body)
+        return httpx.Response(
+            200, json={"choices": [{"message": {"content": json.dumps({"query": query})}}]}
+        )
+
+    monkeypatch.setattr("beancount_ui.ai_query.transport", httpx.MockTransport(respond))
+    with TestClient(create_app(report_ledger.settings)) as client:
+        model = {"provider": "Ollama", "base_url": "http://localhost:11434/v1", "model": "local"}
+        assert client.post("/api/ai/config", json=model).json()["configured"]
+        token = client.post("/api/mcp/config", json={"enabled": True}).json()["token"]
+
+        def external():
+            response = client.post(
+                "/mcp",
+                headers={
+                    "Accept": "application/json, text/event-stream",
+                    "Authorization": "Bearer " + token,
+                },
+                json={
+                    "jsonrpc": "2.0",
+                    "method": "tools/call",
+                    "id": 1,
+                    "params": {"name": "query_bql", "arguments": {"query": query}},
+                },
+            )
+            return response.json()["result"]["structuredContent"]
+
+        generated = client.post("/api/ai/generate", json={"question": "按月统计全部支出"}).json()
+        web = client.post("/api/query", json={"query": generated["query"]}).json()
+        agent = external()
+        assert web["rows"] == agent["rows"]
+        for year, month, currency, expected in [
+            (2025, 12, "CNY", "100"),
+            (2026, 1, "CNY", "2"),
+            (2026, 1, "JPY", "100"),
+        ]:
+            assert [str(year), str(month), currency, expected] in web["rows"]
+            report = client.get(
+                "/api/statistics",
+                params={
+                    "start": date(year, month, 1),
+                    "end": date(year, month, 31),
+                    "currency": currency,
+                    "grain": "month",
+                },
+            ).json()
+            assert report["view_revision"] == agent["view_revision"] == web["view_revision"]
+            assert report["totals"]["expenses"] == expected
+        path = report_ledger.settings.ledger_dir / "reports.bean"
+        path.write_text("invalid directive", encoding="utf-8")
+        previous = external()
+        assert previous["stale"] and previous["rows"] == web["rows"]
+        assert "errors" not in previous
 
 
 @pytest.mark.parametrize("grain", ["day", "week", "month"])

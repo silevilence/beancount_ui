@@ -36,3 +36,43 @@ it("MCP 默认关闭，启用后复制不含令牌的配置及单独的令牌", 
     "https://book.example/mcp",
   );
 });
+
+it("修改接入地址后刷新模板，支持撤销、轮换及关闭", async () => {
+  let cfg = {
+    enabled: true,
+    authorized: true,
+    server: "books",
+    endpoint: null,
+  };
+  const fetcher = vi.fn(async (_url, opts) => {
+    if (opts?.body) {
+      const { action, ...params } = JSON.parse(opts.body);
+      cfg = {
+        ...cfg,
+        ...params,
+        authorized: params.enabled && action !== "revoke",
+      };
+    }
+    return { ok: true, json: async () => ({ ...cfg }) };
+  });
+  vi.stubGlobal("fetch", fetcher);
+  vi.spyOn(window, "confirm").mockReturnValue(true);
+  render(<Settings onChanged={async () => {}} initialEditor="mcp" />);
+  const name = await screen.findByLabelText("服务名称");
+  fireEvent.change(name, { target: { value: "ledger" } });
+  fireEvent.click(screen.getByText("取消修改"));
+  expect(name).toHaveValue("books");
+  fireEvent.change(screen.getByLabelText(/服务地址/), {
+    target: { value: "https://nas.example/mcp" },
+  });
+  fireEvent.click(screen.getByText("保存参数"));
+  await screen.findByText(/nas.example/);
+  fireEvent.click(screen.getByText("撤销"));
+  await screen.findByText("令牌已撤销");
+  fireEvent.click(screen.getByText("重新生成"));
+  await screen.findByText("运行中");
+  fireEvent.click(screen.getByRole("switch"));
+  await screen.findByText("已关闭");
+  fireEvent.click(screen.getByText("返回设置"));
+  expect(screen.getByText("配置 MCP 服务")).toBeVisible();
+});

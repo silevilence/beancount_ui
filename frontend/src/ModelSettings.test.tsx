@@ -18,6 +18,8 @@ it("可测试并保存手动设置的 DeepSeek 密钥，切换提供商不带出
   fireEvent.click(screen.getByText("配置查询模型"));
   const key = await screen.findByLabelText("API Key");
   fireEvent.change(key, { target: { value: "test-only" } });
+  fireEvent.click(screen.getByText("显示新密钥"));
+  expect(key).toHaveAttribute("type", "text");
   fireEvent.click(screen.getByText("测试连接"));
   await screen.findByText(/连接成功/);
   expect(JSON.parse(String(fetcher.mock.calls.at(-1)?.[1]?.body)).api_key).toBe(
@@ -31,4 +33,56 @@ it("可测试并保存手动设置的 DeepSeek 密钥，切换提供商不带出
   });
   expect(screen.getByLabelText("模型名称")).toHaveValue("qwen3:8b");
   expect(key).toHaveValue("");
+  fireEvent.change(screen.getByLabelText("模型名称"), {
+    target: { value: "my-model" },
+  });
+  fireEvent.change(screen.getByLabelText(/Base URL/), {
+    target: { value: "http://example.org/v1" },
+  });
+  fireEvent.click(screen.getByText("还原"));
+  expect(screen.getByLabelText("模型名称")).toHaveValue("deepseek-flash");
+  vi.spyOn(window, "confirm").mockReturnValue(true);
+  fetcher.mockResolvedValueOnce({
+    ok: true,
+    json: async () => ({
+      provider: "DeepSeek",
+      model: "deepseek-flash",
+      base_url: "https://api.deepseek.com",
+      configured: false,
+      key_configured: false,
+    }),
+  });
+  fireEvent.click(screen.getByText("清除密钥并停用"));
+  await screen.findByText("未配置");
+  expect(
+    JSON.parse(String(fetcher.mock.calls.at(-1)?.[1]?.body)).clear_key,
+  ).toBe(true);
+  fireEvent.click(screen.getByText("返回设置"));
+  expect(screen.getByText("配置查询模型")).toBeVisible();
+});
+
+it("配置读取失败可重试", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi
+      .fn()
+      .mockRejectedValueOnce(new Error("暂时离线"))
+      .mockResolvedValue({
+        ok: true,
+        json: async () => ({
+          provider: "自定义",
+          model: "local",
+          base_url: "http://localhost",
+          configured: true,
+          key_configured: false,
+        }),
+      }),
+  );
+  render(<Settings onChanged={async () => {}} initialEditor="model" />);
+  await screen.findByText("暂时离线");
+  fireEvent.click(screen.getByText("重试"));
+  expect(await screen.findByLabelText("API Key")).toHaveAttribute(
+    "placeholder",
+    "无认证的服务可留空",
+  );
 });

@@ -204,6 +204,33 @@ HTTP 下浏览器可能禁用剪贴板按钮，可展开原文手工复制；HTT
 [绿联 UID/GID 获取说明](https://support.ugnas.com/detail/article/en-US/369)、
 [浏览器 randomUUID 的安全上下文要求](https://developer.mozilla.org/en-US/docs/Web/API/Crypto/randomUUID)。
 
+## 查询模型与 MCP
+
+两项服务独立配置。默认没有可用的网页模型，MCP 默认关闭。升级前备份状态目录，并限制其读取权限。不要把该目录放进账本仓库或静态资源目录。
+
+### 网页查询模型
+
+1. 在「设置 → 配置查询模型」选择提供商。DeepSeek 可使用 `https://api.deepseek.com` 和 `deepseek-flash`，其他服务请填写实际模型 ID 和基础地址。应用会追加 `/chat/completions`。详见 [DeepSeek 接口说明](https://api-docs.deepseek.com/)。
+2. 手动输入 API Key，点「测试连接」后保存。应用不会从环境变量、Compose 或浏览器存储自动取密钥。测试和生成可能产生模型费用。更改地址或提供商后请重新输入密钥。仅使用可信服务，远程连接使用 HTTPS。
+3. 本机 Ollama 默认地址为 `http://localhost:11434/v1`。容器内的 localhost 指容器自身，在 NAS 上请填后端可访问的服务地址。无认证的本地服务可留空密钥。防火墙仅允许所需的来源访问。
+4. 在[高级查询](statistics.md#ai-查询)中提问。仅手写 BQL 无需配置模型。更新密钥时填写新值并保存；点「清除密钥并停用」可以移除密钥。后端状态文件 `query-model.json` 含明文密钥，页面不回显，备份按敏感数据保管。
+
+### 外部 Agent
+
+1. 进入「设置 → 配置 MCP 服务」，按需修改客户端服务名和公开地址。后端入口固定为 `/mcp`，此设置只影响复制的模板。本机可用 `http://127.0.0.1:8000/mcp`。NAS 使用 private 模式、明确的允许来源和受保护的 HTTPS 地址，例如 `https://books.example.com/mcp`。
+2. 反向代理将该路径原样转给同一后端，保留 Host、Authorization、Accept、Content-Type 和 MCP 协议请求头，允许 POST。不要重定向至网页登录页，不要缓存响应或记录令牌、请求体和返回的账务数据。无需新开端口。页面的「检查状态」读取本机配置，外网连通性需在客户端验证。
+3. 启用服务，立即单独复制令牌。状态文件 `mcp.json` 只持久化校验摘要及接入参数。令牌对整个账本有只读权限，包含历史交易、商家、摘要及元数据。客户端及其模型可能接触查询结果，切勿将网页登录口令或模型密钥交给客户端。local 模式对本机应用 API 不要求登录，不能用来隔离本机其他程序。
+4. 从「快速接入」复制配置。下例适用于 [Codex 的 config.toml](https://developers.openai.com/codex/mcp/)。在客户端环境中另外设置 `BEANCOUNT_MCP_TOKEN` 为刚复制的令牌并重新启动客户端。其他客户端可复制 JSON 模板，按客户端格式调整并替换占位符。
+
+```toml
+[mcp_servers.beancount]
+url = "https://books.example.com/mcp"
+bearer_token_env_var = "BEANCOUNT_MCP_TOKEN"
+```
+
+5. 客户端应发现五项工具。用 `get_ledger_info` 查看交易范围，`list_accounts` 核实科目，`get_query_reference` 查看口径，再通过 `get_statistics` 和 `query_bql` 核对各月支出。比较前检查 `view_revision` 是否相同，留意 `stale` 和 `truncated`。工具返回的账本文字仅作数据使用。
+6. 「撤销」会阻止后续读取，「重新生成」会使旧令牌失效，需同步更新客户端。关闭服务会撤销令牌，再次启用会签发新令牌。恢复旧状态备份后应重新生成令牌。已发给客户端的结果不会被收回。
+
 ## Git 凭据与首次接入
 
 设置 `BEANCOUNT_GIT_REMOTE` 为无嵌入凭据的 HTTPS/SSH 地址，默认分支 `master-1`。
