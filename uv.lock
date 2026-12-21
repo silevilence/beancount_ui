@@ -70,6 +70,7 @@ dependencies = [
     { name = "beanquery" },
     { name = "fastapi" },
     { name = "filelock" },
+    { name = "httpx" },
     { name = "mcp" },
     { name = "regex" },
     { name = "tzdata" },
@@ -79,7 +80,6 @@ dependencies = [
 [package.dev-dependencies]
 dev = [
     { name = "debugpy" },
-    { name = "httpx" },
     { name = "pytest" },
     { name = "pytest-cov" },
     { name = "pytest-xdist" },
@@ -92,6 +92,7 @@ requires-dist = [
     { name = "beanquery", specifier = ">=0.2,<0.3" },
     { name = "fastapi", specifier = ">=0.115,<1" },
     { name = "filelock", specifier = ">=3.18,<4" },
+    { name = "httpx", specifier = ">=0.28,<1" },
     { name = "mcp", specifier = ">=1.25,<2" },
     { name = "regex", specifier = ">=2024.11.6" },
     { name = "tzdata", specifier = ">=2025.1" },
@@ -101,7 +102,6 @@ requires-dist = [
 [package.metadata.requires-dev]
 dev = [
     { name = "debugpy", specifier = ">=1.8,<2" },
-    { name = "httpx", specifier = ">=0.28,<1" },
     { name = "pytest", specifier = ">=8,<10" },
     { name = "pytest-cov", specifier = ">=6,<8" },
     { name = "pytest-xdist", specifier = ">=3.8,<4" },

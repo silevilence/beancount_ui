@@ -20,6 +20,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from .access import Access
 from .advanced_query import QueryInput, advanced_query
+from .ai_query import ModelInput, ModelService, Question
 from .config import Settings
 from .finance import FinanceInput, compose_finance
 from .fulfillment import Fulfillment
@@ -140,6 +141,22 @@ def create_app(settings: Settings | None = None, access: Access | None = None):
     app.add_route("/mcp", mcp, methods=["POST", "GET", "DELETE"], include_in_schema=False)
     app.get("/api/mcp/config")(mcp.status)
     app.post("/api/mcp/config")(mcp.save)
+
+    @app.get("/api/ai/config")
+    def ai_config():
+        return ModelService(get_ledger()).status()
+
+    @app.post("/api/ai/config")
+    def save_model(request: ModelInput):
+        return ModelService(get_ledger()).save(request)
+
+    @app.post("/api/ai/check")
+    def check_model(request: ModelInput):
+        return ModelService(get_ledger()).check(request)
+
+    @app.post("/api/ai/generate")
+    def generate(request: Question):
+        return ModelService(get_ledger()).generate(request.question)
 
     def get_grocy():
         return Grocy(get_writer().state)

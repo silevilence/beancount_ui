@@ -3,6 +3,7 @@ import LayoutDialog from "./LayoutDialog";
 import SyncDialog from "./SyncDialog";
 import RecoveryHelp from "./RecoveryHelp";
 import McpSettings from "./McpSettings";
+import ModelSettings from "./ModelSettings";
 
 /** One settings entry point; editors keep their existing validation and storage. */
 export default function Settings({
@@ -15,6 +16,7 @@ export default function Settings({
   initialEditor?: string;
 }) {
   const [editor, setEditor] = useState(initialEditor);
+  if (editor === "model") return <ModelSettings back={() => setEditor("")} />;
   if (editor === "mcp") return <McpSettings back={() => setEditor("")} />;
   return (
     <section className="settings-page">
@@ -37,6 +39,11 @@ export default function Settings({
             管理 GitHub 认证、网络代理和定时备份。立即备份仍可从顶部快捷进入。
           </p>
           <button onClick={() => setEditor("backup")}>编辑备份设置</button>
+        </section>
+        <section className="panel card">
+          <h2>AI 查询模型</h2>
+          <p>选择云端或本地模型，管理接口地址和密钥，并测试连接。</p>
+          <button onClick={() => setEditor("model")}>配置查询模型</button>
         </section>
         <section className="panel card">
           <h2>MCP 服务</h2>
