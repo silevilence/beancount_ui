@@ -97,4 +97,7 @@ def test_mcp_access_tools_and_rotation(ledger):
         client.post(url, headers=admin, json={"enabled": True, "action": "revoke"})
         assert rpc(client, token2, "tools/list").status_code == 401
         client.post(url, headers=admin, json={"enabled": False})
+        edited = client.post(url, headers=admin, json={"server": "renamed"}).json()
+        assert not edited["enabled"] and not edited["token"]
+        assert not client.post(url, headers=admin, json={"action": "rotate"}).json()["enabled"]
         assert rpc(client, token2, "tools/list").status_code == 404

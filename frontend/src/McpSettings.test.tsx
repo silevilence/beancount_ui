@@ -50,7 +50,7 @@ it("修改接入地址后刷新模板，支持撤销、轮换及关闭", async (
       cfg = {
         ...cfg,
         ...params,
-        authorized: params.enabled && action !== "revoke",
+        authorized: (params.enabled ?? cfg.enabled) && action !== "revoke",
       };
     }
     return { ok: true, json: async () => ({ ...cfg }) };
@@ -67,6 +67,9 @@ it("修改接入地址后刷新模板，支持撤销、轮换及关闭", async (
   });
   fireEvent.click(screen.getByText("保存参数"));
   await screen.findByText(/nas.example/);
+  expect(JSON.parse(fetcher.mock.calls.at(-1)?.[1].body)).not.toHaveProperty(
+    "enabled",
+  );
   fireEvent.click(screen.getByText("撤销"));
   await screen.findByText("令牌已撤销");
   fireEvent.click(screen.getByText("重新生成"));

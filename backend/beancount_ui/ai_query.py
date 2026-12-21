@@ -2,6 +2,7 @@
 
 import json
 import re
+import secrets
 from datetime import date, timedelta
 from typing import Literal
 
@@ -35,6 +36,7 @@ class ModelInput(BaseModel):
 class Question(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     question: str = Field(min_length=1, max_length=1000)
+    version: str | None = None
 
 
 def prompt(ctx, question):
@@ -157,6 +159,7 @@ class ModelService:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with FileLock(str(self.path) + ".lock", timeout=10):
             config = self.resolve(request)
+            config["version"] = secrets.token_hex(12)
             atomic_write(self.path, json.dumps(config).encode())
             return self.status()
 
@@ -165,8 +168,10 @@ class ModelService:
         complete(config, [{"role": "user", "content": "Reply only OK"}])
         return {"ok": True}
 
-    def generate(self, question):
+    def generate(self, question, version=None):
         config = self.read()
+        if version is not None and version != config.get("version"):
+            raise LedgerError("模型配置已改变，请刷新页面核对服务地址后再提交")
         if not config["configured"]:
             raise ValueError("请先在设置中配置 AI 查询模型")
         ctx = query_context(self.ledger)

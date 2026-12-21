@@ -15,7 +15,8 @@ export interface Previous {
 }
 interface Props {
   onModel: () => void;
-  onAsk: (q: string) => void;
+  onAsk: (q: string, version?: string) => void;
+  caption: string;
   busy: boolean;
   generating: boolean;
   history: Previous[];
@@ -24,6 +25,7 @@ interface Props {
 export default function AiQuery({
   onModel,
   onAsk,
+  caption,
   busy,
   generating,
   history,
@@ -78,7 +80,7 @@ export default function AiQuery({
         onSubmit={(e) => {
           e.preventDefault();
           setOpen(false);
-          onAsk(question.trim());
+          onAsk(question.trim(), model?.version);
         }}
       >
         <svg
@@ -131,9 +133,14 @@ export default function AiQuery({
       <p className="muted small">
         {model?.configured
           ? model.provider +
+            " · " +
+            model.base_url +
             " 将收到问题、日期、相关科目和 BQL 说明。交易明细与结果只在账本端处理。"
           : "先配置模型即可提问，手写 BQL 仍可直接运行。"}
       </p>
+      {caption && caption !== question.trim() && (
+        <Notice tone="warn">问题已修改，下方仍是上次查询结果。</Notice>
+      )}
       <div className="actions">
         {["半年餐饮趋势", "上月支出分类", "近半年收入", "本月购物"].map(
           (s, i) => (

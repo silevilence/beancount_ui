@@ -72,3 +72,43 @@
   margin-left: auto;
   background: var(--bg);
 }
+.query-tools .actions,
+.advanced-query .actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.query-tools .card input,
+.query-tools .card select {
+  border-color: #627289;
+}
+.query-help {
+  border-top: 1px solid var(--line);
+  margin-top: 18px;
+  padding-top: 16px;
+  color: var(--ink-2);
+  font-size: 14px;
+  line-height: 1.7;
+}
+.query-help summary {
+  cursor: pointer;
+}
+.chart-labels {
+  font: 12px var(--mono);
+}
+.query-output small {
+  color: var(--ink-2);
+}
+.ai-query p {
+  overflow-wrap: anywhere;
+}
+@media (max-width: 700px) {
+  .chart-labels .middle {
+    display: none;
+  }
+  .ai-query > .actions {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}

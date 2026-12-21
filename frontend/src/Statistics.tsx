@@ -398,19 +398,21 @@ function Details({
 }
 
 interface StatisticsProps {
+  startQuery?: boolean;
   onModel?: () => void;
   revision?: string;
   onDay?: (date: string) => void;
   crossDay?: boolean;
 }
 export default function Statistics({
+  startQuery,
   onModel,
   revision = "",
   onDay,
   crossDay,
 }: StatisticsProps) {
-  const [mode, setMode] = useState(crossDay ? "query" : "charts");
-  const [visitedQuery, setVisitedQuery] = useState(!!crossDay);
+  const [mode, setMode] = useState(crossDay || startQuery ? "query" : "charts");
+  const [visitedQuery, setVisitedQuery] = useState(!!(crossDay || startQuery));
 
   return (
     <div>

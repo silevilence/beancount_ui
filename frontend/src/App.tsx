@@ -140,6 +140,7 @@ export default function App() {
   const [batch, setBatch] = useState(false);
   const [batchTask, setBatchTask] = useState<"income">();
   const [crossDay, setCrossDay] = useState(false);
+  const [startQuery, setStartQuery] = useState(false);
   const [ledger, setLedger] = useState<LedgerStatus>();
   const [journal, setJournal] = useState<JournalView>();
   const [day, setDay] = useState(shanghaiToday);
@@ -303,7 +304,7 @@ export default function App() {
           <button
             className="ghost"
             aria-current={page === "statistics" ? "page" : undefined}
-            onClick={() => { setCrossDay(false); setPage("statistics"); }}
+            onClick={() => { setCrossDay(false); setStartQuery(false); setPage("statistics"); }}
           >
             统计图表
           </button>
@@ -358,11 +359,12 @@ export default function App() {
             <Settings
               key={settingsEditor}
               initialEditor={settingsEditor}
+              onQuery={() => { setCrossDay(false); setStartQuery(true); setPage("statistics"); }}
               onChanged={refresh}
               grocy={<GrocySettings onProduct={openProduct} onOrder={openOrder} onOperation={(id, productId) => { setSelectedInventoryOperation(id); openProduct(productId); }} />}
             />
           ) : page === "statistics" ? (
-            <Statistics revision={journal?.revision} crossDay={crossDay} onModel={() => openSettings("model")} onDay={(date) => {
+            <Statistics revision={journal?.revision} crossDay={crossDay} startQuery={startQuery} onModel={() => openSettings("model")} onDay={(date) => {
                 const cleared = { payee: "", narration: "", account: "" };
                 setDay(date);
                 setDraftFilters(cleared);

@@ -23,7 +23,7 @@ from .writer import Writer, atomic_write
 
 class MCPConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    enabled: bool
+    enabled: bool | None = None
     server: str = Field(default="beancount", pattern=r"^[a-zA-Z0-9_-]{1,32}$")
     endpoint: HttpUrl | None = None
     action: Literal["save", "rotate", "revoke"] = "save"
@@ -68,13 +68,19 @@ class MCPService:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with FileLock(str(self.path) + ".lock", timeout=10):
             old = self.read()
-            config = old | request.model_dump(mode="json", exclude={"action"}, exclude_unset=True)
+            config = old | request.model_dump(
+                mode="json", include={"server", "endpoint"}, exclude_unset=True
+            )
+            if request.action == "save" and request.enabled is not None:
+                config["enabled"] = request.enabled
             token = None
-            if not request.enabled or request.action == "revoke":
+            if not config["enabled"] or request.action == "revoke":
                 config["digest"] = ""
+                config["token_version"] = None
             elif request.action == "rotate" or not old["enabled"]:
                 token = "bcm_" + secrets.token_urlsafe(32)
                 config["digest"] = digest_token(token)
+                config["token_version"] = secrets.token_hex(12)
             atomic_write(self.path, json.dumps(config).encode())
             return self.status() | {"token": token}
 

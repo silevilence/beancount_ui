@@ -30,7 +30,11 @@ export default function AdvancedQuery({
       ? "SELECT date, payee, narration, account, number, currency ORDER BY date DESC"
       : examples[0].query,
   );
-  const [result, setResult] = useState<{ data: QueryResult; query: string }>();
+  const [result, setResult] = useState<{
+    data: QueryResult;
+    query: string;
+    elapsed: number;
+  }>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [showReference, setShowReference] = useState(false);
@@ -47,7 +51,7 @@ export default function AdvancedQuery({
     result && !result.data.truncated && result.data.rows.length
       ? seriesFor(result.data.columns, result.data.rows)
       : undefined;
-  async function run(question?: string) {
+  async function run(question?: string, version?: string) {
     if (busy || (!question && (!query.trim() || tooLong))) return;
     request.current?.abort();
     const controller = new AbortController();
@@ -66,7 +70,7 @@ export default function AdvancedQuery({
           {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ question }),
+            body: JSON.stringify({ question, version }),
             signal: controller.signal,
           },
         );
@@ -83,6 +87,7 @@ export default function AdvancedQuery({
         );
         setCaption(question);
       }
+      const started = performance.now();
       const data = await api<QueryResult>("/query", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -90,7 +95,11 @@ export default function AdvancedQuery({
         signal: controller.signal,
       });
       if (!controller.signal.aborted) {
-        setResult({ data, query: statement });
+        setResult({
+          data,
+          query: statement,
+          elapsed: Math.round(performance.now() - started),
+        });
         setTable(false);
       }
     } catch (e) {
@@ -107,7 +116,8 @@ export default function AdvancedQuery({
       {onModel && (
         <AiQuery
           onModel={onModel}
-          onAsk={(question) => void run(question)}
+          onAsk={(question, version) => void run(question, version)}
+          caption={result ? caption : ""}
           history={history}
           busy={busy}
           generating={generating}
@@ -212,12 +222,15 @@ export default function AdvancedQuery({
                 查询文字已修改，以下仍为上次运行结果。
               </Notice>
             )}
-            <p>
-              {result.data.rows.length} 行
-              {result.data.truncated
-                ? ` · 仅显示前 ${result.data.limit} 行，请缩小查询范围`
-                : ""}
-            </p>
+            <div className="query-heading">
+              <p>
+                {result.data.rows.length} 行
+                {result.data.truncated
+                  ? ` · 仅显示前 ${result.data.limit} 行，请缩小查询范围`
+                  : ""}
+              </p>
+              <small>只读查询 · {result.elapsed} ms</small>
+            </div>
             {series && (
               <div className="actions">
                 <button
@@ -243,6 +256,7 @@ export default function AdvancedQuery({
                   unit={unit}
                   points={points}
                   trend={series.trend}
+                  monthly={series.monthly}
                 />
               ))
             ) : !result.data.rows.length ? (
@@ -279,6 +293,32 @@ export default function AdvancedQuery({
                   </tbody>
                 </table>
               </div>
+            )}
+            {series && (
+              <details className="query-help">
+                <summary>这条语句查了什么？</summary>
+                <p>
+                  结果按{" "}
+                  {series.dimensions
+                    .map(
+                      (k) =>
+                        ({
+                          year: "年",
+                          month: "月",
+                          date: "日期",
+                          account: "科目",
+                          payee: "商家",
+                          narration: "摘要",
+                        })[k] || k,
+                    )
+                    .join("、")}{" "}
+                  和币种分组，不做汇率换算。图中只显示查询返回的分组，未返回的月份不补零。
+                </p>
+                <p>
+                  请在 BQL 中核对 WHERE
+                  筛选的科目和日期。修改语句后点「运行查询」只会重新查询账本。
+                </p>
+              </details>
             )}
           </div>
         )}

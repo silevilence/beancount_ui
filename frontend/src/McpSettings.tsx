@@ -9,6 +9,7 @@ interface Config {
   server: string;
   endpoint: string | null;
   token?: string | null;
+  token_version?: string | null;
 }
 const path = "/mcp/config";
 const tools = {
@@ -54,14 +55,20 @@ export default function McpSettings({ back }: { back: () => void }) {
         action === "check"
           ? await api<Config>(path)
           : await post<Config>(path, {
-              enabled: action === "toggle" ? !saved?.enabled : saved?.enabled,
+              ...(action === "toggle" ? { enabled: !saved?.enabled } : {}),
               ...(action === "save" ? { server, endpoint } : {}),
               action:
                 action === "rotate" || action === "revoke" ? action : "save",
             });
-      if (!saved || action === "save") reset(result);
-      if (result.token || !result.authorized) setToken(result.token || "");
-      setSaved(result);
+      if (!saved || action === "save" || !dirty) reset(result);
+      const { token: issued, ...config } = result;
+      if (
+        issued ||
+        !config.authorized ||
+        saved?.token_version !== config.token_version
+      )
+        setToken(issued || "");
+      setSaved(config);
       setChecked(new Date().toLocaleTimeString("zh-CN"));
     } catch (e) {
       setError(reasonOf(e));

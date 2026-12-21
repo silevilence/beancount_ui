@@ -156,7 +156,7 @@ def create_app(settings: Settings | None = None, access: Access | None = None):
 
     @app.post("/api/ai/generate")
     def generate(request: Question):
-        return ModelService(get_ledger()).generate(request.question)
+        return ModelService(get_ledger()).generate(request.question, request.version)
 
     def get_grocy():
         return Grocy(get_writer().state)

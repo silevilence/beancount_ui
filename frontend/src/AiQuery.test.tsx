@@ -9,7 +9,7 @@ it("AI 生成后运行只读查询、按币种绘图并可核对表格", async (
     ok: true,
     json: async () =>
       url.endsWith("config")
-        ? { configured: true, model: "demo" }
+        ? { configured: true, model: "demo", version: "v1" }
         : url.endsWith("generate")
           ? { query }
           : {
@@ -30,6 +30,13 @@ it("AI 生成后运行只读查询、按币种绘图并可核对表格", async (
   });
   fireEvent.click(screen.getByText("生成并查询"));
   await screen.findByText("30.62 CNY");
+  expect(JSON.parse(String(fetcher.mock.calls[1][1]?.body))).toHaveProperty(
+    "version",
+    "v1",
+  );
+  fireEvent.click(screen.getByText("近半年收入"));
+  expect(screen.getByText(/问题已修改/)).toBeVisible();
+  expect(screen.getByText(/有记录月份月均/)).toHaveTextContent("15.31 CNY");
   expect(
     screen.getByLabelText("JPY 汇总").querySelector("strong"),
   ).toHaveTextContent("100.00 JPY");

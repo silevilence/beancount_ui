@@ -20,6 +20,7 @@ const presets = {
 };
 type Provider = keyof typeof presets;
 export interface ModelConfig {
+  version?: string;
   provider: Provider;
   model: string;
   base_url: string;
@@ -27,7 +28,13 @@ export interface ModelConfig {
   configured: boolean;
 }
 const path = "/ai/config";
-export default function ModelSettings({ back }: { back: () => void }) {
+export default function ModelSettings({
+  back,
+  onQuery,
+}: {
+  back: () => void;
+  onQuery?: () => void;
+}) {
   const [saved, setSaved] = useState<ModelConfig>();
   const [provider, setProvider] = useState<Provider>("DeepSeek");
   const [url, setUrl] = useState("");
@@ -253,6 +260,16 @@ export default function ModelSettings({ back }: { back: () => void }) {
               <strong>
                 {saved.provider} · {saved.model}
               </strong>
+            )}
+            {saved.configured && onQuery && (
+              <button
+                type="button"
+                className="ghost"
+                disabled={dirty || !!busy}
+                onClick={onQuery}
+              >
+                去查账
+              </button>
             )}
             <h3>模型能看到什么？</h3>
             <p>

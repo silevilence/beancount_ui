@@ -5,6 +5,20 @@ interface Point {
   label: string;
   amount: string;
 }
+
+// Round only the displayed average, once, without converting money to a float.
+function average(total: string, count: number) {
+  const [whole, fraction = ""] = total.replace(/^-/, "").split(".");
+  const denominator = BigInt(count) * 10n ** BigInt(fraction.length);
+  const cents =
+    (BigInt(whole + fraction) * 100n + denominator / 2n) / denominator;
+  return (
+    (total.startsWith("-") && cents ? "-" : "") +
+    String(cents / 100n) +
+    "." +
+    String(cents % 100n).padStart(2, "0")
+  );
+}
 export function seriesFor(columns: string[], rows: (string | null)[][]) {
   const keys = columns.map((x) => x.toLowerCase());
   const currency = keys.indexOf("currency");
@@ -42,6 +56,8 @@ export function seriesFor(columns: string[], rows: (string | null)[][]) {
   }
   return {
     groups,
+    monthly: monthly && dims.includes("year") && dims.length === 2,
+    dimensions: dims,
     trend: dims.every((k) => ["year", "month", "date"].includes(k)),
   };
 }
@@ -50,10 +66,12 @@ export function QueryChart({
   points,
   unit,
   trend,
+  monthly,
 }: {
   points: Point[];
   unit: string;
   trend: boolean;
+  monthly: boolean;
 }) {
   const [focus, setFocus] = useState<number>();
   const values = points.map((p) => Number(p.amount));
@@ -61,15 +79,25 @@ export function QueryChart({
     min = Math.min(0, ...values),
     span = max - min || 1;
   const active = focus ?? values.indexOf(Math.max(...values));
-  const x = (i: number) => 4 + (92 * i) / (points.length - 1);
+  const total = decimalSum(points.map((p) => p.amount));
+  const x = (i: number) => 4 + (92 * i) / Math.max(1, points.length - 1);
   const y = (i: number) => 10 + (80 * (max - values[i])) / span;
   const coords = points.map((_, i) => x(i) + "," + y(i)).join(" ");
   return (
     <section className="query-chart" aria-label={unit + " 汇总"}>
       <div className="query-heading">
         <span>合计 · {points.length} 组</span>
-        <strong>{money(decimalSum(points.map((p) => p.amount)), unit)}</strong>
+        <strong>{money(total, unit)}</strong>
       </div>
+      {monthly && points.length > 1 && (
+        <p>有记录月份月均 · {money(average(total, points.length), unit)}</p>
+      )}
+      {!trend && points.length > 1 && max > 0 && min === 0 && (
+        <p>
+          最高占比 · {points[values.indexOf(max)].label} ·{" "}
+          {((100 * max) / Number(total)).toFixed(1)}%
+        </p>
+      )}
       {trend && points.length >= 2 && points.length <= 31 ? (
         <>
           <p className="chart-value">
@@ -107,9 +135,16 @@ export function QueryChart({
               />
             ))}
           </div>
-          <div className="query-heading">
-            <span>{points[0].label}</span>
-            <span>{points.at(-1)?.label}</span>
+          <div className="query-heading chart-labels">
+            {points.map((p, i) => (
+              <span
+                key={i}
+                className={i > 0 && i < points.length - 1 ? "middle" : ""}
+                hidden={points.length > 7 && i > 0 && i < points.length - 1}
+              >
+                {p.label}
+              </span>
+            ))}
           </div>
         </>
       ) : (

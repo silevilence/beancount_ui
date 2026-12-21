@@ -8,15 +8,18 @@ import ModelSettings from "./ModelSettings";
 /** One settings entry point; editors keep their existing validation and storage. */
 export default function Settings({
   onChanged,
+  onQuery,
   grocy,
   initialEditor = "",
 }: {
   onChanged: () => Promise<void>;
+  onQuery?: () => void;
   grocy?: React.ReactNode;
   initialEditor?: string;
 }) {
   const [editor, setEditor] = useState(initialEditor);
-  if (editor === "model") return <ModelSettings back={() => setEditor("")} />;
+  if (editor === "model")
+    return <ModelSettings back={() => setEditor("")} onQuery={onQuery} />;
   if (editor === "mcp") return <McpSettings back={() => setEditor("")} />;
   return (
     <section className="settings-page">
