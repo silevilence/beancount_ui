@@ -1,0 +1,356 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' data:; connect-src 'none'; form-action 'none'; base-uri 'none'"
+    />
+    <title>日用账本 · AI 查询原型</title>
+    <link rel="icon" href="ledger.png" />
+    <link rel="stylesheet" href="style.css" />
+    <script defer src="ui.js"></script>
+    <script defer src="query.js"></script>
+    <script defer src="settings.js"></script>
+  </head>
+  <body>
+    <header>
+      <div class="top">
+        <div class="brand">
+          <img width="38" height="38" src="ledger.png" alt="" />
+          <div>日用账本<small>BEANCOUNT</small></div>
+        </div>
+        <nav aria-label="功能">
+          <a href="#query" data-icon="spark">AI 查询</a>
+          <a href="#model" data-icon="cube">模型设置</a>
+          <a href="#mcp" data-icon="plug">MCP 服务</a>
+        </nav>
+        <div class="demo">
+          <span data-icon="db">演示账本</span
+          ><button
+            class="icon"
+            data-icon="reset"
+            id="reset"
+            title="恢复演示数据"
+            aria-label="恢复演示数据"
+          ></button>
+        </div>
+      </div>
+    </header>
+    <main>
+      <section id="query">
+        <div class="heading">
+          <div>
+            <h1>AI 查询</h1>
+            <p>用日常语言提问，直接查看账本里的数字。</p>
+          </div>
+          <button class="ghost" id="history" data-icon="clock">查询历史</button>
+        </div>
+        <div class="composer">
+          <div id="waves" aria-hidden="true"></div>
+          <div class="ask">
+            <span data-icon="spark"></span
+            ><textarea
+              aria-label="想查什么"
+              id="question"
+              rows="2"
+              maxlength="200"
+              placeholder="想查什么？例如，上个月交通花了多少钱？"
+            >
+过去六个完整月，每个月的餐饮支出是多少？</textarea>
+          </div>
+          <div class="row wrap">
+            <a href="#model" id="using"></a
+            ><button class="primary" id="run" data-icon="send">
+              生成并查询
+            </button>
+          </div>
+        </div>
+        <div class="suggestions">
+          <span>试试</span>
+          <button data-icon="pie">上月支出分类</button>
+          <button data-icon="trend">近半年收入趋势</button>
+          <button data-icon="cart">本月购物支出</button>
+        </div>
+        <div id="feedback" role="status"></div>
+        <div id="results" class="grid">
+          <article class="panel report">
+            <div class="row wrap">
+              <h2 id="reportTitle"></h2>
+              <div class="tabs" aria-label="结果展示">
+                <button id="chartBtn" data-icon="chart">图表</button
+                ><button id="tableBtn" data-icon="table">表格</button>
+              </div>
+            </div>
+            <p class="meta" id="range"></p>
+            <div id="plot"></div>
+          </article>
+          <article class="panel codepanel">
+            <div class="row">
+              <h2 data-icon="code">查询语句</h2>
+              <button class="quiet" id="copyBql" data-icon="copy">复制</button>
+            </div>
+            <div class="codebox">
+              <div class="row file">
+                <span>BQL</span
+                ><button class="quiet" id="edit" data-icon="edit">编辑</button>
+              </div>
+              <pre id="syntax"></pre>
+              <textarea
+                spellcheck="false"
+                hidden
+                aria-label="编辑 BQL"
+                id="editor"
+              ></textarea>
+            </div>
+            <div id="editActions" class="row wrap" hidden>
+              <button class="ghost" id="cancel">取消</button
+              ><button class="primary" data-icon="play" id="rerun">
+                重新运行
+              </button>
+            </div>
+            <div id="editNote" role="status"></div>
+            <div id="runInfo"></div>
+            <details id="explain">
+              <summary>这条语句查了什么？</summary>
+              <p></p>
+            </details>
+          </article>
+        </div>
+      </section>
+      <section hidden id="model">
+        <div class="heading">
+          <div>
+            <h1>模型设置</h1>
+            <p>选择生成 BQL 的模型。查询和计算都在账本端完成。</p>
+          </div>
+          <a class="ghost" href="#query" data-icon="spark">去查账</a>
+        </div>
+        <div class="grid">
+          <article class="panel">
+            <div class="row">
+              <h2 data-icon="cube">模型与提供商</h2>
+              <span id="dirty"></span>
+            </div>
+            <form id="modelForm" novalidate autocomplete="off">
+              <label for="provider">服务提供商</label
+              ><select id="provider"></select>
+              <label for="base">接口地址 <small>Base URL</small></label
+              ><input
+                id="base"
+                type="url"
+                spellcheck="false"
+                placeholder="https://api.example.com/v1"
+                aria-describedby="baseError"
+              />
+              <div id="baseError" class="error"></div>
+              <label for="key">API Key <small id="optional"></small></label>
+              <div class="inputgroup">
+                <input
+                  id="key"
+                  type="password"
+                  autocomplete="off"
+                  placeholder="仅使用模拟密钥"
+                  aria-describedby="keyError"
+                /><button
+                  type="button"
+                  id="showKey"
+                  class="icon"
+                  data-icon="eye"
+                  aria-label="显示模拟密钥"
+                ></button>
+              </div>
+              <div id="keyError" class="error"></div>
+              <div class="row hint">
+                请勿填写真实密钥<button
+                  type="button"
+                  class="quiet accent"
+                  id="mockKey"
+                >
+                  填入演示值
+                </button>
+              </div>
+              <label for="modelName">模型名称</label
+              ><select id="modelName"></select>
+              <input
+                id="customModel"
+                hidden
+                aria-label="自定义模型名称"
+                aria-describedby="customModelError"
+                placeholder="输入模型 ID，如 local-model"
+              />
+              <div id="customModelError" class="error"></div>
+              <div class="actions row wrap">
+                <button
+                  type="button"
+                  id="testModel"
+                  class="ghost"
+                  data-icon="pulse"
+                >
+                  测试连接
+                </button>
+                <div class="inline">
+                  <button type="button" class="quiet" id="discardModel">
+                    还原</button
+                  ><button class="primary" type="submit" data-icon="check">
+                    保存设置
+                  </button>
+                </div>
+              </div>
+              <div id="testResult" role="status"></div>
+            </form>
+          </article>
+          <div class="stack">
+            <article class="panel">
+              <div class="row">
+                <h2>当前使用</h2>
+                <span class="badge" data-icon="check">已配置</span>
+              </div>
+              <div id="activeModel"></div>
+            </article>
+            <article class="panel">
+              <h2 data-icon="shield">模型能看到什么？</h2>
+              <p>生成查询需要你的问题、当前日期、相关科目名和 BQL 语法。</p>
+              <div class="sample">
+                <b>示例请求</b>上月餐饮花了多少钱？<br />2026-12-21 ·
+                Expenses:Food
+              </div>
+              <p>
+                应用不会自动附上账本原文、交易明细或查询结果。原型不会发起网络请求。
+              </p>
+            </article>
+          </div>
+        </div>
+      </section>
+      <section hidden id="mcp">
+        <div class="heading">
+          <div>
+            <h1>MCP 服务</h1>
+            <p>让外部 Agent 只读查询账本，无需配置网页模型。</p>
+          </div>
+          <button class="ghost" data-icon="pulse" id="checkMcp">
+            检查状态
+          </button>
+        </div>
+        <div class="grid">
+          <div class="stack">
+            <article class="panel">
+              <div class="row">
+                <h2 data-icon="plug">启用 MCP 服务</h2>
+                <button
+                  role="switch"
+                  aria-label="启用 MCP 服务"
+                  aria-checked="false"
+                  id="toggle"
+                ></button>
+              </div>
+              <div id="service" role="status"></div>
+              <form id="params" novalidate>
+                <label for="endpoint"
+                  >服务地址 <small>Streamable HTTP</small></label
+                >
+                <div class="inputgroup">
+                  <input
+                    type="url"
+                    id="endpoint"
+                    spellcheck="false"
+                    value="https://ledger.example.com/mcp"
+                    aria-describedby="endpointError"
+                  /><button
+                    type="button"
+                    class="icon"
+                    id="copyUrl"
+                    aria-label="复制服务地址"
+                    data-icon="copy"
+                  ></button>
+                </div>
+                <div id="endpointError" class="error"></div>
+                <label for="server">服务名称</label
+                ><input
+                  id="server"
+                  value="beancount"
+                  maxlength="32"
+                  spellcheck="false"
+                  aria-describedby="serverError"
+                />
+                <div id="serverError" class="error"></div>
+                <div class="row wrap actions" id="saveParams" hidden>
+                  <button type="button" class="quiet" id="discardParams">
+                    取消修改</button
+                  ><button class="primary" type="submit">保存参数</button>
+                </div>
+              </form>
+              <div class="row wrap tokenHead">
+                <label for="token">只读访问令牌</label>
+                <div class="inline">
+                  <button class="quiet" id="rotate" data-icon="reset">
+                    重新生成</button
+                  ><button class="quiet danger" id="revoke">撤销</button>
+                </div>
+              </div>
+              <div class="inputgroup">
+                <input
+                  readonly
+                  type="password"
+                  id="token"
+                  placeholder="尚未生成令牌"
+                /><button
+                  class="icon"
+                  id="copyToken"
+                  data-icon="copy"
+                  aria-label="复制演示令牌"
+                ></button>
+              </div>
+              <p class="hint">
+                获授权的 Agent 能读取交易明细。请仅向可信客户端提供令牌。
+              </p>
+            </article>
+            <article class="panel tools">
+              <details>
+                <summary>只读工具 · 5 项</summary>
+                <dl id="tools"></dl>
+              </details>
+            </article>
+          </div>
+          <article class="panel config">
+            <h2 data-icon="code">快速接入</h2>
+            <div class="tabs">
+              <button id="toml">Codex</button
+              ><button id="json">JSON 模板</button>
+            </div>
+            <div class="codebox">
+              <div class="row file">
+                <span id="filename"></span
+                ><button id="copyConfig" class="quiet" data-icon="copy">
+                  复制配置
+                </button>
+              </div>
+              <pre id="preview"></pre>
+            </div>
+            <div id="steps"></div>
+            <p class="hint" id="configNote"></p>
+          </article>
+        </div>
+      </section>
+      <footer>
+        <span data-icon="shield">离线原型 · 模拟数据，刷新后重置</span
+        ><span>2026-12-21 · Asia/Shanghai</span>
+      </footer>
+    </main>
+    <dialog id="dialog" aria-labelledby="dialogTitle">
+      <div class="row">
+        <h2 id="dialogTitle"></h2>
+        <button
+          class="icon"
+          data-icon="close"
+          aria-label="关闭"
+          id="close"
+        ></button>
+      </div>
+      <div id="content"></div>
+    </dialog>
+    <div id="toast" role="status"></div>
+  </body>
+</html>

@@ -5,11 +5,32 @@ import pickle
 import subprocess
 import sys
 
+from beancount.core import data
 from pydantic import BaseModel, ConfigDict, Field
 
 from .ledger import Ledger, LedgerError
+from .record_template import current_day
 from .statistics import report_snapshot
 from .writer import Writer
+
+QUERY_REFERENCE = {
+    "rules": (
+        "beanquery 0.2 只读 SELECT、BALANCES、JOURNAL。默认逐条分录，"
+        "字段 date, year, month, payee, narration, account, number, currency, position。"
+        "收支按交易日期，按原币种分组不折算。Expenses: 正负净额含退款，"
+        "Income: 取相反数。转账还款不计，手续费计入，待付款订单计费用入账日，"
+        "结算不重复。比较区间用 date >= 起日 AND date < 次日，日期不加引号。"
+        "BQL 无交易的月份无返回行。最多 1000 行，10 秒超时。"
+    ),
+    "monthly_expenses": (
+        "SELECT year, month, currency, sum(number) AS total "
+        "WHERE account ~ '^Expenses:' GROUP BY year, month, currency ORDER BY year, month"
+    ),
+    "income": (
+        "SELECT account, currency, -sum(number) AS total WHERE account ~ '^Income:' "
+        "AND date >= 2026-01-01 AND date < 2027-01-01 GROUP BY account, currency"
+    ),
+}
 
 
 class QueryInput(BaseModel):
@@ -37,11 +58,39 @@ def execute_query(entries, options, query, limit=1000):
     }
 
 
-def advanced_query(ledger: Ledger, request: QueryInput):
+def query_snapshot(ledger: Ledger):
     with Writer(ledger).guard():
         snapshot, status = report_snapshot(ledger)
     if not status["available"]:
         raise LedgerError("账本校验失败，尚无有效查询数据")
+    return snapshot, status
+
+
+def query_context(ledger: Ledger):
+    snapshot, status = query_snapshot(ledger)
+    dates = []
+    accounts = set()
+    currencies = set(snapshot.operating_currencies)
+    for entry in snapshot.entries:
+        if isinstance(entry, data.Open):
+            accounts.add(entry.account)
+        elif isinstance(entry, data.Transaction):
+            dates.append(entry.date.isoformat())
+            for posting in entry.postings:
+                currencies.add(posting.units.currency)
+                accounts.add(posting.account)
+    return {
+        **status,
+        "today": str(current_day()),
+        "start": min(dates, default=None),
+        "end": max(dates, default=None),
+        "accounts": sorted(accounts),
+        "currencies": sorted(currencies),
+    }
+
+
+def advanced_query(ledger: Ledger, request: QueryInput):
+    snapshot, status = query_snapshot(ledger)
     try:
         process = subprocess.run(
             [sys.executable, "-m", "beancount_ui.advanced_query"],
