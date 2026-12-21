@@ -143,3 +143,172 @@
     outline-color: Highlight;
   }
 }
+.advanced-query {
+  padding: 22px;
+}
+.ai-query {
+  border-bottom: 1px solid var(--line);
+  padding-bottom: 18px;
+  margin-bottom: 20px;
+}
+.ai-query form {
+  border: 1px solid #977042;
+  border-radius: 15px;
+  padding: 18px;
+  margin: 14px 0;
+  background: linear-gradient(106deg, #1c1e23, #141b24 60%, #28221d);
+  isolation: isolate;
+  position: relative;
+}
+.ai-query form:focus-within {
+  border-color: var(--amber);
+  box-shadow: 0 0 0 3px #ffb4541a;
+}
+.ai-query form svg {
+  position: absolute;
+  top: 0;
+  right: 0;
+  height: 100%;
+  width: 48%;
+  pointer-events: none;
+  z-index: -1;
+  mask-image: linear-gradient(90deg, transparent, black);
+  fill: none;
+  stroke: var(--amber);
+  opacity: 0.25;
+}
+.ai-query form textarea {
+  font-size: 18px;
+  line-height: 1.6;
+  min-height: 76px;
+  background: none;
+  border: 0;
+  outline: 0;
+  padding: 0;
+  resize: vertical;
+  box-shadow: none;
+}
+.ai-query form button:first-child {
+  max-width: 52%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ai-query .muted {
+  color: var(--ink-2);
+}
+.query-history,
+.query-bars {
+  max-height: 300px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  display: grid;
+  gap: 12px;
+}
+.query-output,
+.query-editor-side {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.query-output h3,
+.query-editor-side h2 {
+  margin-top: 0;
+}
+.split-query {
+  display: grid;
+  gap: 22px;
+  grid-template-columns: minmax(0, 1.2fr) minmax(380px, 1fr);
+}
+.split-query .query-output {
+  grid-area: 1 / 1;
+}
+.query-chart {
+  padding: 16px 0;
+  border-top: 1px solid var(--line);
+  margin-top: 16px;
+  font-size: 14px;
+  color: var(--ink-2);
+}
+.query-chart strong {
+  font: 600 22px var(--mono);
+  color: var(--ink);
+}
+.chart-plot {
+  height: 190px;
+  position: relative;
+  margin: 12px 0;
+  background: repeating-linear-gradient(
+    to bottom,
+    var(--line) 0 1px,
+    transparent 1px 38px
+  );
+}
+.chart-plot svg {
+  width: 100%;
+  height: 100%;
+  color: var(--amber);
+}
+.chart-plot button {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  background: none;
+  position: absolute;
+  translate: -50% -50%;
+  display: grid;
+  place-items: center;
+}
+.chart-plot button::after {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  border: 2px solid var(--amber);
+  background: var(--panel);
+}
+.chart-plot button.marked::after {
+  background: var(--amber);
+  box-shadow: 0 0 0 5px #ffb45422;
+}
+.chart-value {
+  color: var(--amber);
+  font-family: var(--mono);
+}
+.query-bars {
+  margin-top: 18px;
+}
+.query-bars b {
+  font-family: var(--mono);
+  color: var(--ink);
+}
+.query-bars .bar-track {
+  margin-top: 6px;
+  background: var(--line);
+  border-radius: 4px;
+  overflow: hidden;
+}
+.query-bars i {
+  display: block;
+  height: 8px;
+}
+@media (max-width: 1100px) {
+  .split-query {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@media (max-width: 580px) {
+  .advanced-query {
+    padding: 12px;
+  }
+  .ai-query form {
+    padding: 12px;
+  }
+  .ai-query form textarea {
+    font-size: 16px;
+  }
+  .ai-query form button {
+    padding: 9px 10px;
+    font-size: 13px;
+  }
+}

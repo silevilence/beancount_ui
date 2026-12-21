@@ -398,11 +398,13 @@ function Details({
 }
 
 interface StatisticsProps {
+  onModel?: () => void;
   revision?: string;
   onDay?: (date: string) => void;
   crossDay?: boolean;
 }
 export default function Statistics({
+  onModel,
   revision = "",
   onDay,
   crossDay,
@@ -427,7 +429,7 @@ export default function Statistics({
       {visitedQuery && (
         <div hidden={mode !== "query"}>
           <Suspense fallback={<p role="status">正在加载查询编辑器…</p>}>
-            <AdvancedQuery revision={revision} crossDay={crossDay} />
+            <AdvancedQuery revision={revision} crossDay={crossDay} onModel={onModel} />
           </Suspense>
         </div>
       )}

@@ -362,7 +362,7 @@ export default function App() {
               grocy={<GrocySettings onProduct={openProduct} onOrder={openOrder} onOperation={(id, productId) => { setSelectedInventoryOperation(id); openProduct(productId); }} />}
             />
           ) : page === "statistics" ? (
-            <Statistics revision={journal?.revision} crossDay={crossDay} onDay={(date) => {
+            <Statistics revision={journal?.revision} crossDay={crossDay} onModel={() => openSettings("model")} onDay={(date) => {
                 const cleared = { payee: "", narration: "", account: "" };
                 setDay(date);
                 setDraftFilters(cleared);
