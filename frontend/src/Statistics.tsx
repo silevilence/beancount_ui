@@ -23,6 +23,7 @@ import {
 import "./statistics.css";
 
 const AdvancedQuery = lazy(() => import("./AdvancedQuery"));
+const AnalysisPage = lazy(() => import("./analysis/AnalysisPage"));
 
 const labels = { income: "收入", expenses: "支出", net: "净额" };
 const presets = [
@@ -426,8 +427,14 @@ export default function Statistics({
         options={[
           { value: "charts", label: "统计图表" },
           { value: "query", label: "高级查询" },
+          { value: "analysis", label: "AI 分析" },
         ]}
       />
+      {mode === "analysis" && (
+        <Suspense fallback={<p role="status">正在加载 AI 分析…</p>}>
+          <AnalysisPage revision={revision} onModel={onModel} />
+        </Suspense>
+      )}
       {visitedQuery && (
         <div hidden={mode !== "query"}>
           <Suspense fallback={<p role="status">正在加载查询编辑器…</p>}>

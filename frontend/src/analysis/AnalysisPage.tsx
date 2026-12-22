@@ -1,0 +1,411 @@
+import { useEffect, useRef, useState } from "react";
+import { Notice, Segmented } from "../ui";
+import { Icon } from "./shared";
+import { PreviewDialog, Records, SettingsDialog } from "./Privacy";
+import { guardName, interval, modeName, type Step } from "./types";
+import { useAnalysis } from "./useAnalysis";
+import "./analysis.css";
+
+const prompts = [
+  "哪些支出增长最快？有没有异常消费？",
+  "月度收支和结余有什么变化？",
+  "分析支出构成，给出节省开支的建议",
+];
+function Progress({
+  steps,
+  busy,
+  finished,
+}: {
+  steps: Step[];
+  busy: boolean;
+  finished: boolean;
+}) {
+  return (
+    <details className="ar-steps" open>
+      <summary>
+        <Icon name="spark" />
+        {busy ? "正在分析" : finished ? "分析完成" : "执行记录"}
+        <small>{steps.length} 个步骤</small>
+        <Icon name="down" />
+      </summary>
+      <ol>
+        {steps.map((step, i) => (
+          <li key={i}>
+            <Icon name={step.ok ? "check" : "warn"} />
+            {step.label}
+            {!step.ok && " · 已拒绝"}
+          </li>
+        ))}
+        {busy && (
+          <li>
+            <Icon name="dots" />
+            等待模型响应…
+          </li>
+        )}
+      </ol>
+    </details>
+  );
+}
+export default function AnalysisPage({
+  onModel,
+  revision,
+}: {
+  onModel?: () => void;
+  revision: string;
+}) {
+  const [mode, setMode] = useState("chat");
+  const [dialog, setDialog] = useState<"settings" | "requests">();
+  const state = useAnalysis(() => setMode("report"));
+  const {
+    options,
+    scope,
+    busy,
+    question,
+    preview,
+    report,
+    steps,
+    requests,
+    error,
+    notice,
+  } = state;
+  const input = useRef<HTMLTextAreaElement>(null);
+  const thread = useRef<HTMLDivElement>(null);
+  const ready = !!options?.model.configured && !!scope?.currency;
+  const running = busy === "running";
+  const submit = ready && !busy && !!question.trim();
+  const finished = !!report && !error && !busy;
+  useEffect(() => {
+    const el = thread.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [steps, notice, error]);
+  const edit = () => setDialog("settings");
+  const close = () => setDialog(undefined);
+  function fill(value: string) {
+    state.setQuestion(value);
+    setMode("chat");
+    input.current?.focus();
+  }
+  function start() {
+    state.reset();
+    setMode("chat");
+    input.current?.focus();
+  }
+
+  return (
+    <section className="ai-report" aria-label="AI 分析工作区">
+      <div className="ar-head">
+        <h1>
+          <Icon name="spark" />
+          AI 分析
+        </h1>
+        <div className="ar-spacer" />
+        <button disabled={!!busy} onClick={start}>
+          <Icon name="plus" />
+          新分析
+        </button>
+      </div>
+      {!options || !scope ? (
+        error ? (
+          <Notice
+            tone="error"
+            action={
+              <button className="ghost" onClick={state.load}>
+                重试
+              </button>
+            }
+          >
+            {error}
+          </Notice>
+        ) : (
+          <p role="status">正在读取账本范围…</p>
+        )
+      ) : (
+        <>
+          <div className="ar-mobile">
+            <Segmented
+              label="分析工作区"
+              options={[
+                { value: "chat", label: "分析对话" },
+                { value: "report", label: "分析报告" },
+              ]}
+              value={mode}
+              onChange={setMode}
+            />
+          </div>
+          <div className="ar-workspace" data-view={mode}>
+            <aside className="ar-assistant">
+              <div className="ar-row">
+                <h2>
+                  <Icon name="spark" />
+                  分析助手
+                </h2>
+                <button
+                  disabled={!!busy}
+                  className="ar-quiet"
+                  title="分析设置"
+                  aria-label="分析设置"
+                  onClick={edit}
+                >
+                  <Icon name="sliders" />
+                </button>
+              </div>
+              <button
+                disabled={!!busy}
+                className="ar-range ar-quiet"
+                onClick={edit}
+              >
+                <Icon name="calendar" />
+                {interval(scope)}
+                <Icon name="down" />
+              </button>
+              <div
+                className="ar-thread"
+                ref={thread}
+                role="log"
+                tabIndex={0}
+                aria-label="对话记录"
+              >
+                {!ready ? (
+                  <Notice tone="warn">
+                    {!options.model.configured
+                      ? "请先配置支持工具调用的查询模型。"
+                      : "账本暂无可用收支币种。"}
+                    {onModel && !options.model.configured && (
+                      <button className="ghost" onClick={onModel}>
+                        配置查询模型
+                      </button>
+                    )}
+                  </Notice>
+                ) : (
+                  !report &&
+                  !running &&
+                  !steps.length &&
+                  !notice && (
+                    <div className="ar-intro">
+                      <h3>想了解什么？</h3>
+                      <p>
+                        选择一个问题，或输入你想核对的收支变化。发送前可以检查模型可见的数据。
+                      </p>
+                    </div>
+                  )
+                )}
+                {options.stale && !report && (
+                  <Notice tone="warn">账本有错误，将使用上次有效快照。</Notice>
+                )}
+                {(running || report || !!steps.length || notice) && (
+                  <>
+                    <div className="ar-bubble">
+                      {report?.turns.at(-1)?.question || question}
+                    </div>
+                    <Progress
+                      steps={steps}
+                      busy={running}
+                      finished={finished}
+                    />
+                    {finished && (
+                      <button
+                        className="ar-quiet ar-link"
+                        onClick={() => setMode("report")}
+                      >
+                        <Icon name="file" />
+                        查看报告
+                      </button>
+                    )}
+                  </>
+                )}
+                {notice && <Notice>{notice}</Notice>}
+                {error && <Notice tone="error">{error}</Notice>}
+                {error && onModel && (
+                  <button className="ghost small" onClick={onModel}>
+                    检查模型设置
+                  </button>
+                )}
+                {!!requests.length && (
+                  <button
+                    className="ar-quiet ar-link"
+                    onClick={() => setDialog("requests")}
+                  >
+                    <Icon name="eye" />
+                    模型可见记录
+                  </button>
+                )}
+              </div>
+              <div className="ar-compose">
+                {!busy && ready && !report && !question && (
+                  <div className="ar-prompts">
+                    {prompts.map((p) => (
+                      <button
+                        className="ar-quiet"
+                        key={p}
+                        onClick={() => fill(p)}
+                      >
+                        {p}
+                        <Icon name="arrow" />
+                      </button>
+                    ))}
+                  </div>
+                )}
+                {running ? (
+                  <div className="ar-running" role="status">
+                    <p>工具调用 {steps.length} / 20 · 最长 3 分钟</p>
+                    <button className="ghost" onClick={() => state.stop()}>
+                      <Icon name="stop" />
+                      停止分析
+                    </button>
+                  </div>
+                ) : (
+                  <>
+                    <form
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        if (submit) void state.prepare();
+                      }}
+                    >
+                      <textarea
+                        ref={input}
+                        aria-label="分析问题"
+                        disabled={!ready || !!busy}
+                        value={question}
+                        maxLength={1000}
+                        onChange={(e) => state.setQuestion(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (
+                            e.key === "Enter" &&
+                            !e.shiftKey &&
+                            !e.nativeEvent.isComposing
+                          ) {
+                            e.preventDefault();
+                            e.currentTarget.form?.requestSubmit();
+                          }
+                        }}
+                        placeholder="输入要分析的问题…"
+                        rows={2}
+                      />
+                      <div className="ar-row">
+                        <button
+                          type="button"
+                          className="ar-quiet"
+                          disabled={!!busy}
+                          onClick={edit}
+                        >
+                          {modeName(scope)}
+                          <Icon name="down" />
+                        </button>
+                        <button
+                          disabled={!submit}
+                          aria-label="发送问题"
+                          title="预览并发送"
+                          className="ar-send"
+                        >
+                          <Icon name="up" />
+                        </button>
+                      </div>
+                    </form>
+                    <div className="ar-row ar-foot">
+                      <button
+                        disabled={!!busy}
+                        className={
+                          "ar-quiet " + (scope.protect ? "ar-green" : "ar-red")
+                        }
+                        onClick={edit}
+                      >
+                        <Icon name={scope.protect ? "shield" : "warn"} />
+                        {guardName(scope)}
+                      </button>
+                      <button
+                        disabled={!submit}
+                        className="ar-quiet"
+                        onClick={state.prepare}
+                      >
+                        {busy === "preview"
+                          ? "准备中…"
+                          : error || notice
+                            ? "重试"
+                            : "发送预览"}
+                        <Icon name="right" />
+                      </button>
+                    </div>
+                  </>
+                )}
+              </div>
+            </aside>
+            <div className="ar-paper" tabIndex={0} aria-label="分析报告">
+              {report ? (
+                <div>
+                  <h2>分析报告</h2>
+                  <p>{report.turns[0].question}</p>
+                  {revision && report.revision !== revision && (
+                    <Notice tone="warn">
+                      账本已更新，此报告仍使用生成时的数据。
+                    </Notice>
+                  )}
+                </div>
+              ) : (
+                <div className="ar-empty">
+                  <div className="ar-illustration">
+                    <Icon name={running ? "spark" : "chart"} />
+                  </div>
+                  <h2>{running ? "正在生成报告" : "从一个问题开始"}</h2>
+                  <p>
+                    {running
+                      ? "基于同一份账本快照进行查询与计算。"
+                      : "按月查看收支、对比分类，找出变化最大的开支。"}
+                  </p>
+                  {running ? (
+                    <progress max={20} value={steps.length} />
+                  ) : (
+                    <>
+                      {ready && (
+                        <button
+                          className="ghost"
+                          onClick={() => fill(prompts[0])}
+                        >
+                          试试支出分析
+                          <Icon name="arrow" />
+                        </button>
+                      )}
+                      {options.model.configured && (
+                        <small>
+                          {options.model.model} · {options.model.base_url}
+                        </small>
+                      )}
+                    </>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+          {dialog === "settings" && (
+            <SettingsDialog
+              options={options}
+              scope={scope}
+              close={close}
+              hasReport={!!report}
+              apply={(next) => {
+                close();
+                state.reset(next);
+                setMode("chat");
+              }}
+            />
+          )}
+          {preview && (
+            <PreviewDialog
+              options={options}
+              scope={scope}
+              preview={preview}
+              close={state.closePreview}
+              confirm={state.confirm}
+              adjust={() => {
+                state.closePreview();
+                edit();
+              }}
+            />
+          )}
+          {dialog === "requests" && (
+            <Records options={options} requests={requests} close={close} />
+          )}
+        </>
+      )}
+    </section>
+  );
+}
