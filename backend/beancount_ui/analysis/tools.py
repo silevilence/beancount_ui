@@ -9,6 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from .calculations import Calculation, Finding, calculate
 from .privacy import QueryBudget, Visibility
 from .queries import GROUPS, Book, Dataset, Query
+from .report import Chart, Layout, Section, Table
 
 
 class Empty(BaseModel):
@@ -42,6 +43,10 @@ LABELS = {
     "query_bql": "查询授权分录",
     "clarify": "需要补充条件",
     "finish_report": "完成分析",
+    "add_metric": "添加汇总指标",
+    "add_chart": "绘制图表",
+    "add_section": "整理发现与建议",
+    "add_table": "添加数据表",
 }
 
 
@@ -80,6 +85,15 @@ def definitions(book: Book):
             Compute,
         ),
         tool("clarify", "确实需要补充信息或未获授权时提出追问", Clarify),
+        tool("add_metric", "根据 dataset 编号自动合计收入、支出和净结余。", Table),
+        tool("add_chart", "用 dataset 编号绘图。line 可用 both；pie 仅适合单列正数。", Chart),
+        tool("add_table", "为指定的 dataset 添加结果表。", Table),
+        tool(
+            "add_section",
+            "用 calculate 返回的 id 作为 finding，自动写入有依据的结论。"
+            "可选 advice 是以建议开头的中文建议，勿写数字、金额或引入其他事实。",
+            Section,
+        ),
         tool("finish_report", "报告完成时调用，结束本轮"),
     ]
     if book.scope.allow_bql:
@@ -110,6 +124,7 @@ class Tools:
         self.book = book
         self.view = Visibility(book)
         self.budget = QueryBudget()
+        self.layout = Layout()
         self.datasets: dict[str, Dataset] = {}
         self.findings: dict[str, Finding] = {}
 
@@ -126,6 +141,8 @@ class Tools:
         }
 
     def dispatch(self, name: str, args: dict):
+        if name in {"add_metric", "add_chart", "add_table", "add_section"}:
+            return Outcome(self.layout.add(name, args, self.datasets, self.findings, self.view))
         if name == "get_ledger_info":
             Empty.model_validate(args)
             return Outcome(self.info())

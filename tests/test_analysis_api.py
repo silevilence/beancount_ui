@@ -214,3 +214,89 @@ def test_no_model_for_invalid_scope_or_preview(client, monkeypatch):
     options = client.get(BASE + "/options").json()
     assert options["currency"] == "CNY" and {"CNY", "JPY"} <= set(options["currencies"])
     assert "isolated-test-only" not in str(options) and not calls
+
+
+def test_report_uses_local_numbers_and_rejects_invented_text(client, monkeypatch):
+    def model(body, n):
+        if n == 1:
+            return reply(
+                ("get_statistics", {"group": "month"}),
+                ("get_statistics", {"group": "account", "account": "Expenses"}),
+            )
+        if n == 2:
+            month, group = [json.loads(m["content"])["id"] for m in body["messages"][-2:]]
+            return reply(
+                ("add_metric", {"dataset": month}),
+                ("add_chart", {"dataset": month, "chart": "line", "field": "both"}),
+                ("add_chart", {"dataset": group, "chart": "pie", "field": "expenses"}),
+                ("add_table", {"dataset": group}),
+                ("calculate", {"dataset": month, "operation": "difference", "field": "expenses"}),
+            )
+        if n == 3:
+            result = json.loads(body["messages"][-1]["content"])
+            return reply(
+                ("add_section", {"finding": result["id"], "advice": "建议核对餐饮明细。"}),
+                ("add_section", {"finding": result["id"], "advice": "建议花 9999.99 元"}),
+                ("add_chart", {"dataset": "foreign", "chart": "line"}),
+                ("finish_report", {}),
+            )
+
+    _, preview, calls = setup_run(client, monkeypatch, model)
+    state = run(client, preview)
+    report = state["report"]
+    last = report["turns"][0]
+    assert [block["kind"] for block in last["blocks"]] == [
+        "metric",
+        "line",
+        "pie",
+        "table",
+        "section",
+    ]
+    assert last["blocks"][-1]["finding"]["value"] == "25.50"
+    assert last["blocks"][-1]["advice"] == "建议核对餐饮明细。"
+    source = last["sources"][last["blocks"][0]["dataset"]]
+    assert source["totals"] == {"income": "100.12", "expenses": "25.50", "net": "74.62"}
+    assert source["spec"]["group"] == "month" and report["revision"] == preview["revision"]
+    assert last["warnings"] and "9999.99" not in str(report)
+    assert "25.50" not in str(calls)
+
+
+def test_empty_and_invalid_shapes_do_not_become_fabricated_charts(client, monkeypatch):
+    def model(body, n):
+        if n == 1:
+            return reply(("get_statistics", {"group": "month"}))
+        data = json.loads(body["messages"][-1]["content"])
+        return reply(
+            ("add_chart", {"dataset": data["id"], "chart": "pie", "field": "net"}),
+            ("finish_report", {}),
+        )
+
+    for where, empty in [(SCOPE, False), (SCOPE | {"end": "2026-08-31"}, True)]:
+        _, preview, _ = setup_run(client, monkeypatch, model, where)
+        turn = run(client, preview)["report"]["turns"][0]
+        assert turn["empty"] is empty
+        assert turn["blocks"][0]["kind"] == "table" and turn["warnings"]
+        if empty:
+            assert all(x["totals"] is None for x in turn["sources"].values())
+
+
+def test_partial_report_preserves_valid_blocks_without_model_prose(client, monkeypatch):
+    def model(body, n):
+        if n == 1:
+            return reply(("get_statistics", {"group": "transactions", "account": "Expenses"}))
+        if n == 2:
+            dataset = json.loads(body["messages"][-1]["content"])["id"]
+            return reply(
+                ("add_table", {"dataset": dataset}),
+                ("add_metric", {"dataset": dataset, "field": "invented", "amount": 900}),
+            )
+        return httpx.Response(502, text="untrusted")
+
+    scope = SCOPE | {"mode": "deep", "hide_note": True, "hide_merchant": True}
+    _, preview, calls = setup_run(client, monkeypatch, model, scope)
+    state = run(client, preview)
+    assert state["phase"] == "error" and state["report"]
+    assert "街角食堂" not in str(state) and "午饭" not in str(calls)
+    assert "untrusted" not in str(state)
+    assert "25.50" in str(state["report"]) and "25.50" not in str(calls)
+    assert len(state["report"]["turns"][0]["blocks"]) == 1
