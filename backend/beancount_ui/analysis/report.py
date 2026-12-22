@@ -105,6 +105,7 @@ def local_finding(view: Visibility, finding: Finding):
     item = asdict(finding)
     if finding.group == "merchant" and view.scope.hide_merchant:
         item["labels"] = [view.name("merchant", label) for label in finding.labels]
+        item["fastest_growth"] = [view.name("merchant", label) for label in finding.fastest_growth]
         for row in item["rows"]:
             row["label"] = view.name("merchant", row["label"])
     return item

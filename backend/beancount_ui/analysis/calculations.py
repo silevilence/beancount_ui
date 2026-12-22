@@ -52,6 +52,7 @@ class Finding:
     observation: str = ""
     value: str | None = None
     labels: list[str] = list_field(default_factory=list)
+    fastest_growth: list[str] = list_field(default_factory=list)
     rows: list[dict] = list_field(default_factory=list)
 
     def visible(self, view: Visibility):
@@ -60,6 +61,7 @@ class Finding:
             "dataset": self.dataset,
             "observation": self.observation,
             "labels": [view.label(self.group, s) for s in self.labels[:5]],
+            "fastest_growth": [view.label(self.group, s) for s in self.fastest_growth[:5]],
             "value": (
                 view.number(self.id, 0, self.operation, self.value, self.unit)
                 if self.value is not None
@@ -119,11 +121,14 @@ def category_history(book: Book, result: Dataset, finding: Finding):
     first, last = month_values(first_month), month_values(last_month)
     difference = sum(last.values(), Decimal(0)) - sum(first.values(), Decimal(0))
     finding.value = format(difference, "f")
+    growth_rates = {}
     for row in result.rows:
         name = row["label"]
         a, b = first.get(name, Decimal(0)), last.get(name, Decimal(0))
         if not a and not b:
             continue
+        if b > a > 0:
+            growth_rates[name] = (b - a) / a
         finding.rows.append(
             {
                 "label": name,
@@ -135,6 +140,11 @@ def category_history(book: Book, result: Dataset, finding: Finding):
             }
         )
     finding.rows.sort(key=lambda row: Decimal(row["difference"]), reverse=True)
+    if growth_rates:
+        fastest = max(growth_rates.values())
+        finding.fastest_growth = [
+            name for name, growth in growth_rates.items() if growth == fastest
+        ]
     finding.labels = [r["label"] for r in finding.rows if Decimal(r["difference"]) > 0]
     finding.observation = "按首末月增量从高到低" if finding.labels else "首末月无增长项"
     if difference <= 0:

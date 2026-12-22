@@ -123,6 +123,7 @@ export interface Finding {
   observation: string;
   field: Field;
   labels: string[];
+  fastest_growth?: string[];
   unit: string;
   value: string | null;
   rows: Comparison[];

@@ -148,6 +148,9 @@ def test_six_month_report_and_followup_match_bql_and_statistics(ledger, monkeypa
         assert overview["blocks"][3]["finding"]["labels"][0] == "Expenses:Food"
         assert overview["blocks"][4]["finding"]["labels"] == ["2026-10"]
         assert drill["blocks"][0]["finding"]["labels"][0] == "松果烘焙"
+        assert drill["blocks"][0]["finding"]["fastest_growth"] == ["南巷食堂"]
+        if protect:
+            assert "20.90" not in str(calls)
         assert drill["blocks"][2]["finding"]["labels"][0] == "南巷食堂"
         source = overview["sources"][overview["blocks"][0]["dataset"]]
         assert source["totals"] == reference["totals"]
@@ -297,6 +300,7 @@ def test_hidden_merchant_labels_stay_consistent_on_followup(ledger, monkeypatch)
     for block in turn["blocks"]:
         if block["kind"] == "section":
             assert set(block["finding"]["labels"]) <= labels
+            assert set(block["finding"]["fastest_growth"]) <= labels
             assert all(row["label"] in labels for row in block["finding"]["rows"])
     for secret in (
         "南巷食堂",

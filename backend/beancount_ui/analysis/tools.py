@@ -80,7 +80,8 @@ def definitions(book: Book):
         tool(
             "calculate",
             "用 dataset 查询编号计算指定列。month 序列可选 trend、anomaly、growth（首末增幅）、"
-            "mom、yoy；分类或商家结果用 contribution 对比各组首末月增量、recurring 找连续出现项。"
+            "mom、yoy；分类或商家用 contribution 对比首末月（labels 按增量，"
+            "fastest_growth 为增幅最高项）。recurring 找连续出现项。"
             "rank 降序，share 为最大项占比，不要自行估算。",
             Compute,
         ),

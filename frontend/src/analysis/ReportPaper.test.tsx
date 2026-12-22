@@ -285,6 +285,7 @@ it("关键发现只用本地证据，把首末月差额、贡献和异常讲清�
           unit: "CNY",
           value: "200.10",
           labels: ["Expenses:Food"],
+          fastest_growth: ["Expenses:Food"],
           observation: "按首末月增量从高到低",
           rows: [
             {
@@ -320,5 +321,6 @@ it("关键发现只用本地证据，把首末月差额、贡献和异常讲清�
   expect(lead).toHaveTextContent("Food");
   expect(lead).toHaveTextContent("100.00%");
   expect(lead).toHaveTextContent("9 月支出 ¥400.10");
+  expect(screen.getByText(/Food 增幅最高，增长 100.05%/)).toBeVisible();
   expect(summary(turn)).toContain("Food");
 });

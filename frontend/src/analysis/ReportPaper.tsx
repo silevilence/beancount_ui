@@ -177,6 +177,23 @@ function description(f: Finding) {
     .join("、");
   return [subject, value, f.observation, labels].filter(Boolean).join(" · ");
 }
+function growthLeader(finding: Finding, group: Source["spec"]["group"]) {
+  const names = finding.fastest_growth;
+  if (!names?.length) return "";
+  const row = finding.rows.find((r) => r.label === names[0]);
+  if (!row?.growth) return "";
+  const labels = names
+    .slice(0, 3)
+    .map((name) => labelText(group, name))
+    .join("、");
+  return (
+    labels +
+    (names.length > 3 ? "等" : "") +
+    " 增幅最高，增长 " +
+    percentage(row.growth) +
+    "。"
+  );
+}
 function insight(turn: ReportTurn, scope: Scope) {
   const details = turn.blocks.filter((b) => b.kind === "section");
   const change = details.find(
@@ -341,7 +358,12 @@ function Panel({
             {source}
           </div>
           {block.finding.rows.length > 0 && (
-            <ChangeTable finding={block.finding} scope={report.scope} />
+            <>
+              {!!block.finding.fastest_growth?.length && (
+                <p>{growthLeader(block.finding, data.spec.group)}</p>
+              )}
+              <ChangeTable finding={block.finding} scope={report.scope} />
+            </>
           )}
           {block.advice && (
             <p className="ar-advice">
