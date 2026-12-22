@@ -61,3 +61,30 @@ def test_hidden_fields_stay_hidden_with_amount_disclosure(ledger):
     with pytest.raises(ValueError):
         view.filter("merchant", "街角 ７７８９.８９ 元")
     assert "街角" not in view.question("分析街角 ７７８９.８９ 元的消费")
+
+
+def test_normalize_hidden_text_before_replacing_aliases_and_short_encoded_amounts(ledger):
+    path = ledger.settings.ledger_dir / "txs/2026/08.bean"
+    path.write_text(
+        path.read_text(encoding="utf-8").replace("街角食堂", "ABC").replace("午饭", "MTIzLjQw"),
+        encoding="utf-8",
+    )
+    book = Book(
+        ledger,
+        Scope(
+            start=date(2026, 9, 1),
+            end=date(2026, 9, 30),
+            currency="CNY",
+            mode="deep",
+            hide_merchant=True,
+        ),
+    )
+    view = Visibility(book)
+    prompt = view.question("请核对 ＡＢＣ 的支出 MTIzLjQw、MTIzLjQ1 和 MjUuNTA=")
+    assert "ABC" not in prompt and "MTIz" not in prompt and "MjUu" not in prompt
+    assert "MTIz" not in view.name("narration", "MTIzLjQw")
+    assert "abc" not in view.name("narration", "abc消费").lower()
+    assert view.name("account", "Expenses:Food") == "Expenses:Food"
+    assert "ＡＢＣ" not in Visibility(
+        Book(ledger, book.scope.model_copy(update={"protect": False, "share_amounts": True}))
+    ).question("ＡＢＣ消费")

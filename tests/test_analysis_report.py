@@ -292,6 +292,8 @@ def test_hidden_merchant_labels_stay_consistent_on_followup(ledger, monkeypatch)
     source = next(iter(turn["sources"].values()))
     labels = {r["label"] for r in source["rows"]}
     assert all(name.startswith("商家_") for name in labels)
+    assert source["details"][0]["label"] == "2026-06-09"
+    assert source["details"][0]["merchant"] in labels
     for block in turn["blocks"]:
         if block["kind"] == "section":
             assert set(block["finding"]["labels"]) <= labels

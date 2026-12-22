@@ -106,6 +106,8 @@ it("深度分析可隐藏商家与摘要，选择明文金额须单独确认，�
   expect(apply).toBeDisabled();
   click("最近六个完整自然月");
   fireEvent.change(screen.getByLabelText("币种"), { target: { value: "JPY" } });
+  expect(apply).toBeDisabled();
+  fireEvent.click(screen.getByRole("checkbox"));
   fireEvent.click(apply);
   const dialog = await ask();
   expect(dialog.getByText(/商家代号/)).toBeVisible();
@@ -469,4 +471,28 @@ it("拒绝错序响应，超时后停止，超时步骤不会覆盖当前记录"
     vi.useRealTimers();
   }
   expect(screen.queryByText("收支分析报告")).toBeNull();
+});
+
+it("汇总明文授权不能沿用到明细，切换权限保留已设置的隐藏项", async () => {
+  mount(() => ok(preview));
+  await screen.findByText("金额保护已开启");
+  click("分析设置");
+  const sw = (name: string) => screen.getByRole("switch", { name });
+  fireEvent.click(sw("金额保护"));
+  fireEvent.click(screen.getByRole("checkbox"));
+  click("深度分析");
+  expect(screen.getByRole("checkbox")).not.toBeChecked();
+  expect(screen.getByText("应用设置")).toBeDisabled();
+  fireEvent.click(sw("隐藏商家"));
+  fireEvent.click(sw("隐藏摘要"));
+  fireEvent.click(screen.getByRole("checkbox"));
+  fireEvent.click(
+    within(screen.getByRole("dialog")).getByRole("button", {
+      name: "汇总分析",
+    }),
+  );
+  click("深度分析");
+  expect(sw("隐藏商家")).toBeChecked();
+  expect(sw("隐藏摘要")).toBeChecked();
+  expect(screen.getByRole("checkbox")).not.toBeChecked();
 });

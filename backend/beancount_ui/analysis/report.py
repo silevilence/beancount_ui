@@ -55,7 +55,7 @@ def source(view: Visibility, data: Dataset):
     def local_row(row):
         item = row.copy()
         if scope.hide_merchant:
-            if spec.group == "merchant":
+            if spec.group == "merchant" and "merchant" not in item:
                 item["label"] = view.name("merchant", item["label"])
             if "merchant" in item:
                 item["merchant"] = view.name("merchant", item["merchant"])

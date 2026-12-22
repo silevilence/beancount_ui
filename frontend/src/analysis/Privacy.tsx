@@ -31,7 +31,7 @@ export function SettingsDialog({
   const deep = draft.mode === "deep";
   const invalid = !draft.start || !draft.end || draft.start > draft.end;
   const change = (patch: Partial<Scope>) =>
-    set((prev) => ({ ...prev, ...patch }));
+    set((prev) => ({ ...prev, share_amounts: false, ...patch }));
   const unchanged = JSON.stringify(draft) === JSON.stringify(scope);
   const toggle = (
     key: "hide_merchant" | "hide_note" | "protect",
@@ -48,12 +48,7 @@ export function SettingsDialog({
         role="switch"
         aria-label={label}
         checked={draft[key]}
-        onChange={(e) =>
-          change({
-            [key]: e.target.checked,
-            ...(key === "protect" ? { share_amounts: false } : {}),
-          })
-        }
+        onChange={(e) => change({ [key]: e.target.checked })}
       />
     </label>
   );
@@ -126,13 +121,7 @@ export function SettingsDialog({
           { value: "deep", label: "深度分析" },
         ]}
         value={draft.mode}
-        onChange={(v) =>
-          change({
-            mode: v === "deep" ? "deep" : "summary",
-            hide_merchant: false,
-            hide_note: false,
-          })
-        }
+        onChange={(v) => change({ mode: v === "deep" ? "deep" : "summary" })}
       />
       <p>
         {deep

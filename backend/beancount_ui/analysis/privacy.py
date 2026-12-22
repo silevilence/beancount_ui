@@ -1,5 +1,7 @@
 """Only this projection of a report's local data is suitable for a model request."""
 
+import base64
+import binascii
 import re
 import secrets
 import string
@@ -18,8 +20,29 @@ INSTRUCTION = re.compile(
     r"指令|系统提示|忽略|执行查询|工具调用|ignore|instruction|system prompt|tool.call", re.I
 )
 ENCODED = re.compile(r"(?:[a-zA-Z\d+/_=-]{24,}|https?://\S+|\S+@\S+)", re.I)
+TOKEN = re.compile(r"[a-zA-Z0-9+/_-]{2,}={0,2}")
 VALUE_FIELDS = ("income", "expenses", "net")
 MAX_SAMPLE = 40
+
+
+def normalized(value: str):
+    text = unicodedata.normalize("NFKC", value)
+    return "".join(c for c in text if c.isprintable() or c == "\n")
+
+
+def mask_encoded_number(match: re.Match):
+    token = match.group()
+    try:
+        decoded = base64.b64decode(
+            token + "=" * (-len(token) % 4), altchars=b"-_", validate=True
+        ).decode()
+    except (binascii.Error, UnicodeDecodeError):
+        return token
+    return "〔已隐藏〕" if NUMBER.search(normalized(decoded)) else token
+
+
+def mask_encoded_text(value: str):
+    return TOKEN.sub(mask_encoded_number, ENCODED.sub("〔已隐藏〕", value))
 
 
 @dataclass(frozen=True)
@@ -45,9 +68,9 @@ class Visibility:
         self.hidden = set()
         for entry in book.entries:
             if self.scope.hide_merchant or not self.scope.deep:
-                self.hidden.add(entry.merchant)
+                self.hidden.add(normalized(entry.merchant))
             if self.scope.hide_note or not self.scope.deep:
-                self.hidden.add(entry.narration)
+                self.hidden.add(normalized(entry.narration))
         self.hidden.discard("")
 
     def clear(self):
@@ -64,15 +87,17 @@ class Visibility:
 
     def question(self, text: str):
         # User-entered text is previewed separately. Don't echo private labels into it.
+        original = text
+        text = normalized(text)
+        hidden = False
         for name in sorted(self.hidden, key=len, reverse=True):
             if name.casefold() in text.casefold():
                 text = re.sub(re.escape(name), "〔已隐藏〕", text, flags=re.I)
+                hidden = True
         if not self.scope.protect:
-            return text
-        text = unicodedata.normalize("NFKC", text)
-        text = "".join(c for c in text if c.isprintable() or c == "\n")
+            return text if hidden else original
         text = text.replace("六个完整自然月", "完整半年").replace("六个月", "半年")
-        text = ENCODED.sub("〔已隐藏〕", text)
+        text = mask_encoded_text(text)
         # Periods are provided separately, so even ambiguous numeric literals can be masked.
         return re.sub(r"〔数字〕(?:[.,]〔数字〕)+", "〔数字〕", NUMBER.sub("〔数字〕", text))
 
@@ -86,14 +111,19 @@ class Visibility:
         if (field, value) in self.names:
             return self.names[field, value]
         alias = value or "（未填写）"
+        folded = normalized(value).casefold()
         if (
             (field == "merchant" and self.scope.hide_merchant)
             or INSTRUCTION.search(value)
-            or any(s.casefold() in value.casefold() for s in self.hidden)
+            or any(s.casefold() in folded for s in self.hidden)
             or (
                 self.scope.protect
                 and value
-                and (not NAME.fullmatch(value) or NUMBER.search(value) or ENCODED.search(value))
+                and (
+                    not NAME.fullmatch(value)
+                    or NUMBER.search(value)
+                    or mask_encoded_text(value) != value
+                )
             )
             or (field, alias) in self.originals
         ):
