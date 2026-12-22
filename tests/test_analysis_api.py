@@ -140,6 +140,12 @@ def test_stop_and_duplicate_step_do_not_wait_for_or_accept_late_result(client, m
         try:
             assert started.wait(2)
             assert step(client, state).status_code == 409
+            assert (
+                client.post(
+                    BASE + "/save", json={"ticket": state["ticket"], "title": "未完成"}
+                ).status_code
+                == 409
+            )
             response = pool.submit(client.post, BASE + "/cancel", json={"ticket": state["ticket"]})
             assert response.result(timeout=1).is_success
         finally:
@@ -529,3 +535,26 @@ def test_budget_reached_after_adding_evidence_keeps_verified_turn(client, monkey
         BASE + "/save", json={"ticket": preview["ticket"], "title": "本轮结果"}
     ).is_success
     assert follow(client, data, finished).is_success
+
+
+def test_previous_idle_timer_cannot_expire_a_renewed_ticket(ledger, monkeypatch):
+    from beancount_ui.analysis import api
+    from beancount_ui.analysis.queries import Book
+    from beancount_ui.analysis.session import Analyze, Session
+    from beancount_ui.ledger import LedgerError
+
+    request = Analyze(scope=SCOPE, version="test", question="核对半年")
+    session = Session(request, Book(ledger, request.scope))
+    registry = api.Sessions()
+    registry.keep(session)
+    previous = registry.items[session.ticket][1]
+    registry.get(session.ticket)
+    current = registry.items[session.ticket][1]
+    monkeypatch.setattr(api, "current_thread", lambda: previous)
+    registry.drop(session.ticket, expired=True)
+    assert session.ticket in registry.items
+    monkeypatch.setattr(api, "current_thread", lambda: current)
+    registry.drop(session.ticket, expired=True)
+    assert not registry.items and session.cancelled.is_set()
+    with pytest.raises(LedgerError):
+        session.snapshot()

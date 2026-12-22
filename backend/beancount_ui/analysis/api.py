@@ -1,6 +1,6 @@
 """Web-only analysis tickets. MCP authorization never grants access to these routes."""
 
-from threading import Lock, Timer
+from threading import Lock, Timer, current_thread
 from uuid import UUID
 
 from fastapi import APIRouter
@@ -44,7 +44,7 @@ class Sessions:
             self.arm(key, session)
 
     def arm(self, key, session):
-        timer = Timer(IDLE_SECONDS, self.drop, args=(key,))
+        timer = Timer(IDLE_SECONDS, self.drop, args=(key, True))
         timer.daemon = True
         self.items[key] = (session, timer)
         timer.start()
@@ -58,19 +58,16 @@ class Sessions:
             self.arm(key, session)
             return session
 
-    def drop(self, key):
+    def drop(self, key, expired=False):
         with self.lock:
+            # A previous timer can wake up just as a new step renews this ticket.
+            if expired and key in self.items and self.items[key][1] is not current_thread():
+                return
             item = self.items.pop(key, None)
         if item:
             session, timer = item
             timer.cancel()
-            session.cancelled.set()
-            # An in-flight request discards its own references in advance()'s finally.
-            if session.lock.acquire(blocking=False):
-                try:
-                    session.tools.view.clear()
-                finally:
-                    session.lock.release()
+            session.cancel()
 
 
 def analysis_router(get_ledger):
@@ -120,19 +117,8 @@ def analysis_router(get_ledger):
 
     @router.post("/save")
     def save(request: Save):
-        session = sessions.get(request.ticket)
-        if not session.lock.acquire(blocking=False):
-            raise LedgerError("请等待当前分析完成")
-        try:
-            if (
-                session.cancelled.is_set()
-                or not session.report
-                or session.phase not in {"ready", "clarification"}
-            ):
-                raise LedgerError("仅能保存已生成的报告")
-            return History(get_ledger().settings).save(request.title, session.report)
-        finally:
-            session.lock.release()
+        report = sessions.get(request.ticket).snapshot()
+        return History(get_ledger().settings).save(request.title, report)
 
     @router.get("/history")
     def history():

@@ -6,9 +6,9 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from .calculations import Calculation, Finding, calculate
+from .calculations import Calculation, calculate
 from .privacy import QueryBudget, Visibility
-from .queries import GROUPS, Book, Dataset, Query
+from .queries import GROUPS, Book, Query
 from .report import Chart, Layout, Section, Table
 
 
@@ -124,10 +124,7 @@ class Tools:
         self.book = book
         self.view = Visibility(book)
         self.budget = QueryBudget()
-        self.layout = Layout()
-        self.datasets: dict[str, Dataset] = {}
-        self.findings: dict[str, Finding] = {}
-        self.prior: set[str] = set()
+        self.layout = Layout(self.view)
 
     def resume(self, previous: "Tools", context: list[dict]):
         # Keep references within the same authorization. A cancelled branch must
@@ -135,28 +132,13 @@ class Tools:
         self.budget = previous.budget
         self.view.names = previous.view.names.copy()
         self.view.originals = previous.view.originals.copy()
-        for item in context:
-            for source in item["sources"]:
-                key = source["id"]
-                self.datasets[key] = previous.datasets[key]
-            for finding in item["findings"]:
-                key = finding["id"]
-                self.findings[key] = previous.findings[key]
-        self.prior = set(self.datasets) | set(self.findings)
-
-    @property
-    def has_results(self):
-        return bool(
-            self.layout.blocks
-            or self.datasets.keys() - self.prior
-            or self.findings.keys() - self.prior
-        )
+        self.layout.resume(previous.layout, context)
 
     def context(self, turn):
         # Re-project from server-owned datasets, never use the restored report as a message.
         sources = []
         for key in turn["sources"]:
-            spec = self.datasets[key].spec
+            spec = self.layout.datasets[key].spec
             item = {"id": key, "group": spec.group, "month": spec.month}
             for field in ("account", "merchant"):
                 if value := getattr(spec, field):
@@ -165,7 +147,7 @@ class Tools:
         findings = []
         for block in turn["blocks"]:
             if block["kind"] == "section":
-                result = self.findings[block["finding"]["id"]]
+                result = self.layout.findings[block["finding"]["id"]]
                 findings.append(
                     {
                         **result.visible(self.view),
@@ -193,7 +175,7 @@ class Tools:
 
     def dispatch(self, name: str, args: dict):
         if name in {"add_metric", "add_chart", "add_table", "add_section"}:
-            return Outcome(self.layout.add(name, args, self.datasets, self.findings, self.view))
+            return Outcome(self.layout.add(name, args))
         if name == "get_ledger_info":
             Empty.model_validate(args)
             return Outcome(self.info())
@@ -209,10 +191,10 @@ class Tools:
             return self.query(name, args)
         if name == "calculate":
             params = Compute.model_validate(args)
-            if params.dataset not in self.datasets:
+            if params.dataset not in self.layout.datasets:
                 raise ValueError("无效查询编号")
-            result = calculate(self.book, self.datasets[params.dataset], params)
-            self.findings[result.id] = result
+            result = calculate(self.book, self.layout.datasets[params.dataset], params)
+            self.layout.findings[result.id] = result
             return Outcome(result.visible(self.view))
         if name == "clarify":
             topic = Clarify.model_validate(args).topic
@@ -240,5 +222,5 @@ class Tools:
             self.budget.admit(self.book, spec)
             result = self.book.query(spec)
         visible = self.view.dataset(result)
-        self.datasets[result.id] = result
+        self.layout.datasets[result.id] = result
         return Outcome(visible)

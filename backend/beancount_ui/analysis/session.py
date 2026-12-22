@@ -2,6 +2,7 @@
 
 import json
 import secrets
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from threading import Event, Lock
 from time import monotonic
@@ -82,11 +83,39 @@ class Session:
         ]
         self.failures = 0
 
-    def followup(self, request: Analyze):
+    @contextmanager
+    def locked(self):
         if not self.lock.acquire(blocking=False):
-            raise LedgerError("上一轮分析尚未结束")
+            raise LedgerError("已有分析步骤正在执行")
         try:
-            if self.cancelled.is_set() or self.phase not in {"ready", "clarification"}:
+            if self.cancelled.is_set():
+                raise LedgerError("分析已停止")
+            yield
+            if self.cancelled.is_set():
+                raise LedgerError("分析已停止")
+        finally:
+            if self.cancelled.is_set():
+                self.tools.view.clear()
+            self.lock.release()
+
+    def cancel(self):
+        self.cancelled.set()
+        # Never wait for a remote model. A running step cleans up in locked().
+        if self.lock.acquire(blocking=False):
+            try:
+                self.tools.view.clear()
+            finally:
+                self.lock.release()
+
+    def snapshot(self):
+        with self.locked():
+            if not self.report or self.phase not in {"ready", "clarification"}:
+                raise LedgerError("仅能保存已生成的报告")
+            return self.report
+
+    def followup(self, request: Analyze):
+        with self.locked():
+            if self.phase not in {"ready", "clarification"}:
                 raise LedgerError("无法继续当前会话，请重新分析")
             if request.scope != self.request.scope or request.version != self.request.version:
                 raise LedgerError("分析权限或模型已改变，请重新分析")
@@ -107,8 +136,6 @@ class Session:
                 child.prompt["pending"] = child.pending
             child.messages[-1]["content"] = encode(child.prompt)
             return child
-        finally:
-            self.lock.release()
 
     def check(self, service: ModelService):
         if self.cancelled.is_set():
@@ -137,9 +164,7 @@ class Session:
         }
 
     def advance(self, service: ModelService, sequence: int):
-        if not self.lock.acquire(blocking=False):
-            raise LedgerError("已有分析步骤正在执行")
-        try:
+        with self.locked():
             if sequence != self.sequence or self.phase not in {"preview", "running"}:
                 raise LedgerError("步骤已执行，请勿重复提交")
             if self.started is None:
@@ -170,26 +195,15 @@ class Session:
                 self.phase = "error"
                 self.note = str(exc)
             return self.response(payload)
-        finally:
-            if self.cancelled.is_set():
-                self.tools.view.clear()
-            self.lock.release()
 
     def response(self, payload):
         report = None
-        if self.phase == "ready" and not self.tools.has_results:
+        if self.phase == "ready" and not self.tools.layout.has_results:
             self.phase = "error"
             self.note = "模型没有查询数据，未生成报告"
-        if self.phase in {"ready", "error"} and self.tools.has_results:
+        if self.phase in {"ready", "error"} and self.tools.layout.has_results:
             book = self.tools.book
-            turn = self.tools.layout.build(
-                " · 补充：".join(self.questions),
-                self.steps,
-                self.tools.view,
-                self.tools.datasets,
-                self.tools.findings,
-                self.tools.prior,
-            )
+            turn = self.tools.layout.build(" · 补充：".join(self.questions), self.steps)
             report = {
                 "generated_at": datetime.now(UTC).isoformat(),
                 "revision": book.revision,
@@ -214,7 +228,7 @@ class Session:
 
     def accept(self, answer, service):
         if not answer.tool_calls:
-            if self.tools.has_results:
+            if self.tools.layout.has_results:
                 self.phase = "ready"
             else:
                 self.phase = "error"

@@ -111,33 +111,46 @@ def local_finding(view: Visibility, finding: Finding):
 
 
 class Layout:
-    def __init__(self):
+    def __init__(self, view: Visibility):
+        self.view = view
+        self.datasets: dict[str, Dataset] = {}
+        self.findings: dict[str, Finding] = {}
+        self.prior: set[str] = set()
         self.blocks = []
         self.warnings = []
 
-    def add(
-        self,
-        name,
-        args,
-        datasets: dict[str, Dataset],
-        findings: dict[str, Finding],
-        view: Visibility,
-    ):
+    def resume(self, previous: "Layout", context: list[dict]):
+        for item in context:
+            for entry in item["sources"]:
+                key = entry["id"]
+                self.datasets[key] = previous.datasets[key]
+            for finding in item["findings"]:
+                key = finding["id"]
+                self.findings[key] = previous.findings[key]
+        self.prior = set(self.datasets) | set(self.findings)
+
+    @property
+    def has_results(self):
+        return bool(
+            self.blocks or self.datasets.keys() - self.prior or self.findings.keys() - self.prior
+        )
+
+    def add(self, name, args):
         if name == "add_section":
             request = Section.model_validate(args)
-            finding = findings.get(request.finding)
+            finding = self.findings.get(request.finding)
             if not finding:
                 raise ValueError("结论必须引用本次计算")
             # The model selects an action. Factual prose only comes from local evidence.
             block = {
                 "kind": "section",
                 "dataset": finding.dataset,
-                "finding": local_finding(view, finding),
+                "finding": local_finding(self.view, finding),
                 "advice": ADVICE[request.advice],
             }
         else:
             request = (Chart if name == "add_chart" else Table).model_validate(args)
-            data = datasets.get(request.dataset)
+            data = self.datasets.get(request.dataset)
             if not data:
                 raise ValueError("图表必须引用本次查询")
             block = {"dataset": data.id, "kind": "table"}
@@ -155,7 +168,7 @@ class Layout:
             self.blocks.append(block)
         return {"added": block["kind"]}
 
-    def build(self, question, steps, view, datasets, findings, prior=None):
+    def build(self, question, steps):
         blocks = list(self.blocks)
         warnings = list(self.warnings)
         if any(not step["ok"] for step in steps):
@@ -164,21 +177,22 @@ class Layout:
             warnings.append("模型没有指定有效的报告布局，已保留可核对的查询结果。")
             blocks = [
                 {"kind": "table", "dataset": d.id}
-                for d in datasets.values()
-                if not prior or d.id not in prior
+                for d in self.datasets.values()
+                if d.id not in self.prior
             ]
             blocks.extend(
                 {
                     "kind": "section",
                     "dataset": f.dataset,
-                    "finding": local_finding(view, f),
+                    "finding": local_finding(self.view, f),
                     "advice": "",
                 }
-                for f in findings.values()
-                if not prior or f.id not in prior
+                for f in self.findings.values()
+                if f.id not in self.prior
             )
         sources = {
-            key: source(view, datasets[key]) for key in dict.fromkeys(b["dataset"] for b in blocks)
+            key: source(self.view, self.datasets[key])
+            for key in dict.fromkeys(b["dataset"] for b in blocks)
         }
         if any(s["truncated"] for s in sources.values()):
             warnings.append("部分查询被截断，仅显示前 1000 行，不参与计算。")
