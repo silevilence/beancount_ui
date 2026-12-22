@@ -95,15 +95,20 @@ class Answer(BaseModel):
     tool_calls: list[ToolCall] | None = Field(default=None, max_length=20)
 
 
-def chat(config, messages, tools=None, timeout=60) -> Answer:
-    headers = {}
-    if config["key"]:
-        headers["Authorization"] = "Bearer " + config["key"]
+def chat_payload(config, messages, tools=None):
     payload = {"model": config["model"], "messages": messages, "stream": False}
     if tools:
         payload["tools"] = tools
     if config["provider"] == "DeepSeek":
         payload["thinking"] = {"type": "disabled"}
+    return payload
+
+
+def chat(config, messages, tools=None, timeout=60) -> Answer:
+    headers = {}
+    if config["key"]:
+        headers["Authorization"] = "Bearer " + config["key"]
+    payload = chat_payload(config, messages, tools)
     try:
         with httpx.Client(
             transport=transport, timeout=timeout, follow_redirects=False, trust_env=False

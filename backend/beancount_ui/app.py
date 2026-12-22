@@ -21,6 +21,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from .access import Access
 from .advanced_query import QueryInput, advanced_query
 from .ai_query import ModelInput, ModelService, Question
+from .analysis.api import analysis_router
 from .config import Settings
 from .finance import FinanceInput, compose_finance
 from .fulfillment import Fulfillment
@@ -138,6 +139,7 @@ def create_app(settings: Settings | None = None, access: Access | None = None):
         return Sync(get_writer())
 
     mcp = MCPService(get_ledger)
+    app.include_router(analysis_router(get_ledger))
     app.add_route("/mcp", mcp, methods=["POST", "GET", "DELETE"], include_in_schema=False)
     app.get("/api/mcp/config")(mcp.status)
     app.post("/api/mcp/config")(mcp.save)
@@ -341,6 +343,8 @@ def create_app(settings: Settings | None = None, access: Access | None = None):
 
     @app.exception_handler(RequestValidationError)
     async def validation_error(request: Request, exc: RequestValidationError):
+        if request.url.path.startswith("/api/ai/analysis/"):
+            return JSONResponse(status_code=422, content={"detail": "请检查问题、日期和数据授权"})
         if request.url.path.startswith(("/api/mcp/", "/api/ai/")):
             return JSONResponse(
                 status_code=422,
