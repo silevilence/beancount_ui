@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self'; connect-src 'none'; form-action 'none'; base-uri 'none'"
+    />
+    <link rel="icon" href="ledger.png" />
+    <title>AI 分析 · 日用账本</title>
+    <link rel="stylesheet" href="style.css" />
+    <script src="data.js" defer></script>
+    <script src="report.js" defer></script>
+    <script src="app.js" defer></script>
+  </head>
+  <body>
+    <header class="top">
+      <div class="brand">
+        <img src="ledger.png" width="36" height="36" alt="" />
+        <div>日用账本<small>BEANCOUNT</small></div>
+      </div>
+      <div class="crumb">
+        统计图表 <i data-icon="right"></i><strong>AI 分析</strong>
+      </div>
+      <div class="spacer"></div>
+      <button data-action="demo" class="demo quiet">
+        <i data-icon="db"></i>演示账本
+      </button>
+      <button data-action="history" class="quiet" aria-label="历史报告">
+        <i data-icon="history"></i><span>历史报告</span>
+      </button>
+      <button data-action="new" class="primary">
+        <i data-icon="plus"></i>新分析
+      </button>
+    </header>
+    <nav class="mobile" aria-label="工作区">
+      <button data-action="chat">分析对话</button
+      ><button data-action="paper">分析报告</button>
+    </nav>
+    <div id="workspace" data-view="paper">
+      <aside aria-label="分析对话">
+        <div class="chat-head row">
+          <h2><i data-icon="spark"></i>分析助手</h2>
+          <button
+            class="quiet"
+            data-action="settings"
+            aria-label="分析设置"
+            title="分析设置"
+          >
+            <i data-icon="sliders"></i>
+          </button>
+        </div>
+        <div id="thread" role="log" tabindex="0" aria-label="对话记录"></div>
+        <div id="bottom">
+          <div id="hints"></div>
+          <form id="ask">
+            <textarea
+              aria-label="输入分析问题"
+              id="question"
+              rows="2"
+              maxlength="400"
+            ></textarea>
+            <div class="row">
+              <button
+                type="button"
+                class="quiet"
+                id="mode"
+                data-action="settings"
+              ></button>
+              <button
+                type="button"
+                class="quiet"
+                data-action="preview"
+                aria-label="预览模型可见的数据"
+                title="预览模型可见的数据"
+              >
+                <i data-icon="eye"></i>
+              </button>
+              <div class="spacer"></div>
+              <button class="primary send" id="send" aria-label="发送问题">
+                <i data-icon="up"></i>
+              </button>
+            </div>
+          </form>
+          <div class="privacy row">
+            <button id="guard" data-action="settings" class="quiet"></button
+            ><button class="quiet" data-action="preview">
+              发送预览<i data-icon="right"></i>
+            </button>
+          </div>
+        </div>
+      </aside>
+      <main id="page" tabindex="0" aria-label="分析报告">
+        <div id="report"></div>
+      </main>
+    </div>
+    <dialog id="dialog" aria-labelledby="modal-title"></dialog>
+    <div id="toast" role="status"></div>
+  </body>
+</html>
