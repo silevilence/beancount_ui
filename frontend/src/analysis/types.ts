@@ -88,6 +88,12 @@ export const groups = {
   transactions: "分录",
 };
 export type Group = keyof typeof groups;
+export function labelText(group: Group, label: string) {
+  if (!label) return "未填写";
+  return group === "account"
+    ? label.replace(/^(?:Expenses|Income):/, "")
+    : label;
+}
 export type Values = Record<Field, string>;
 export interface Row extends Values {
   label: string;

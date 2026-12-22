@@ -5,12 +5,15 @@ import { Chart, Metrics, amount } from "./Charts";
 import { Dialog, Icon } from "./shared";
 import {
   fields,
+  halfYear,
+  labelText,
   groups,
   guardName,
   interval,
   modeName,
   type Block,
   type Report,
+  type Scope,
   type ReportTurn,
   type Finding,
   type Source,
@@ -117,13 +120,27 @@ function DataTable({
   );
 }
 const percentage = (s: string | null) => (s === null ? "—" : s + "%");
-function ChangeTable({ finding }: { finding: Finding }) {
+function monthName(day: string, scope: Scope) {
+  const year =
+    scope.start.slice(0, 4) === scope.end.slice(0, 4)
+      ? ""
+      : day.slice(0, 4) + " 年 ";
+  return year + Number(day.slice(5, 7)) + " 月";
+}
+function ChangeTable({ finding, scope }: { finding: Finding; scope: Scope }) {
   const max = Math.max(
     1,
     ...finding.rows.map((r) => Math.abs(Number(r.difference))),
   );
   return table(
-    ["分组", "首月", "末月", "增量", "增幅", "贡献"],
+    [
+      "分组",
+      monthName(scope.start, scope),
+      monthName(scope.end, scope),
+      "增量",
+      "增幅",
+      "贡献",
+    ],
     finding.rows.map((r) => [
       r.label || "未填写",
       money(r.first),
@@ -160,8 +177,95 @@ function description(f: Finding) {
     .join("、");
   return [subject, value, f.observation, labels].filter(Boolean).join(" · ");
 }
+function insight(turn: ReportTurn, scope: Scope) {
+  const details = turn.blocks.filter((b) => b.kind === "section");
+  const change = details.find(
+    (b) =>
+      b.finding.operation === "contribution" &&
+      b.finding.value !== null &&
+      Number(b.finding.value) > 0 &&
+      b.finding.rows[0]?.contribution !== null &&
+      b.finding.rows.length,
+  );
+  const sentences: string[] = [];
+  if (change) {
+    const fact = change.finding,
+      top = fact.rows[0],
+      spec = turn.sources[change.dataset].spec;
+    const item = labelText(spec.group, top.label);
+    const target = [
+      spec.account && !["Income", "Expenses"].includes(spec.account)
+        ? labelText("account", spec.account)
+        : "",
+      spec.merchant,
+    ]
+      .filter(Boolean)
+      .join(" · ");
+    const measure = (target ? " " + target + " " : "") + fields[fact.field];
+    const comparison =
+      monthName(scope.end, scope) +
+      measure +
+      "比 " +
+      monthName(scope.start, scope);
+    sentences.push(
+      comparison +
+        "增加 " +
+        amount(fact.value!, fact.unit) +
+        "，其中 " +
+        item +
+        " 占 " +
+        percentage(top.contribution) +
+        "。",
+    );
+  }
+  const unusual = details.find(
+    (b) =>
+      b.finding.operation === "anomaly" &&
+      b.finding.labels.length &&
+      turn.sources[b.dataset].spec.group === "month",
+  );
+  if (unusual) {
+    const data = turn.sources[unusual.dataset],
+      fact = unusual.finding;
+    const row = data.rows.find((r) => r.label === fact.labels[0]);
+    if (row && !conditions(data))
+      sentences.push(
+        monthName(row.label, scope) +
+          fields[fact.field] +
+          " " +
+          amount(row[fact.field], scope.currency) +
+          "，偏离中位数，建议核对。",
+      );
+  }
+  return sentences.join("");
+}
 export function summary(turn: ReportTurn) {
   if (turn.empty) return "所选范围没有匹配的收支。";
+  const changes = turn.blocks.find(
+    (b) =>
+      b.kind === "section" &&
+      b.finding.operation === "contribution" &&
+      b.finding.labels.length,
+  );
+  if (changes?.kind === "section") {
+    const f = changes.finding,
+      label = labelText(turn.sources[changes.dataset].spec.group, f.labels[0]);
+    const focus = turn.blocks.find(
+      (b) =>
+        b.kind === "section" &&
+        b.finding.operation === "anomaly" &&
+        b.finding.labels.length,
+    );
+    const check =
+      focus?.kind === "section"
+        ? "建议核对 " +
+          focus.finding.labels.slice(0, 3).join("、") +
+          " 的" +
+          fields[focus.finding.field] +
+          "。"
+        : "";
+    return label + " 的" + fields[f.field] + "增量最大。" + check;
+  }
   const section = turn.blocks.find((b) => b.kind === "section");
   return section?.kind === "section"
     ? description(section.finding)
@@ -194,6 +298,9 @@ function Panel({
   const finding = block.kind === "section" ? block.finding : null;
   const unit = report.scope.currency;
   const filter = conditions(data);
+  const simple =
+    (filter === "Expenses" && "field" in block && block.field === "expenses") ||
+    (filter === "Income" && "field" in block && block.field === "income");
   const source = (
     <button
       type="button"
@@ -220,13 +327,21 @@ function Panel({
           <div className="ar-fact">
             <Icon name="spark" />
             <div>
-              <strong>关键发现</strong> {description(block.finding)}
+              <strong>
+                {block.finding.operation === "contribution"
+                  ? "增长排行"
+                  : "关键发现"}
+              </strong>{" "}
+              {block.finding.operation === "contribution" &&
+              block.finding.rows.length
+                ? block.finding.observation
+                : description(block.finding)}
               {filter && <small> · {filter}</small>}
             </div>
             {source}
           </div>
           {block.finding.rows.length > 0 && (
-            <ChangeTable finding={block.finding} />
+            <ChangeTable finding={block.finding} scope={report.scope} />
           )}
           {block.advice && (
             <p className="ar-advice">
@@ -254,7 +369,7 @@ function Panel({
             )}
             {source}
           </div>
-          {filter && <small>{filter}</small>}
+          {filter && !simple && <small>{filter}</small>}
           {chart && !show ? (
             <Chart data={data} block={block} unit={unit} />
           ) : (
@@ -298,6 +413,8 @@ function Panel({
 
 function renderBlocks(turn: ReportTurn, report: Report) {
   const children: ReactNode[] = [];
+  const lead = insight(turn, report.scope);
+  const index = turn.blocks[0]?.kind === "metric" ? 1 : 0;
   const panel = (block: Block, index: number) => (
     <Panel
       key={index}
@@ -309,6 +426,14 @@ function renderBlocks(turn: ReportTurn, report: Report) {
   for (let i = 0; i < turn.blocks.length; i++) {
     const current = turn.blocks[i],
       next = turn.blocks[i + 1];
+    if (i === index && lead)
+      children.push(
+        <aside key="lead" className="ar-lead" role="note" aria-label="关键发现">
+          <Icon name="spark" />
+          <strong>关键发现</strong>
+          <span>{lead}</span>
+        </aside>,
+      );
     if (current.kind === "line" && next?.kind === "pie") {
       children.push(
         <div className="ar-pair" key={i}>
@@ -330,11 +455,17 @@ export function ReportPaper({
   revision: string;
   actions?: ReactNode;
 }) {
+  const recent = halfYear(report.today);
   return (
     <article className="ar-content">
       <header className="ar-row">
         <div>
-          <h2>收支分析报告</h2>
+          <h2>
+            {recent.start === report.scope.start &&
+            recent.end === report.scope.end
+              ? "近半年收支分析"
+              : "收支分析报告"}
+          </h2>
           <small>
             <Icon name="calendar" />
             {interval(report.scope)}

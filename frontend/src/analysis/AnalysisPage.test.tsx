@@ -214,7 +214,7 @@ it("每次追问都预览，权限不足或失败保留原报告，成功后追�
   await screen.findByText("金额保护已开启");
   await ask();
   click("确认发送");
-  await screen.findByText("收支分析报告");
+  await screen.findByText("近半年收支分析");
   expect(field()).toHaveAttribute("placeholder", "继续追问这份报告…");
   for (const [q, label] of [
     ["看商家排行", "请授权商家权限"],
@@ -226,7 +226,7 @@ it("每次追问都预览，权限不足或失败保留原报告，成功后追�
     await screen.findByText("确认发送");
     click("确认发送");
     await screen.findByText(label);
-    expect(screen.getByText("收支分析报告")).toBeVisible();
+    expect(screen.getByText("近半年收支分析")).toBeVisible();
   }
   expect(previews.map((d) => d.parent)).toEqual([
     undefined,
@@ -272,7 +272,7 @@ it("仅按会话保存报告，重看和删除不调用模型，重新分析必�
   click("关闭");
   await ask();
   click("确认发送");
-  await screen.findByText("收支分析报告");
+  await screen.findByText("近半年收支分析");
   click("保存报告");
   expect(screen.getByRole("dialog")).toHaveTextContent("真实金额");
   const name = screen.getByLabelText("报告名称");
@@ -547,4 +547,74 @@ it("预览直接使用处理后的问题，分析进度和停止时间依据本�
   } finally {
     vi.useRealTimers();
   }
+});
+
+it("长流程先显示本轮结果摘要，按需展开每个实际步骤", async () => {
+  const steps = Array.from({ length: 8 }, (_, i) => ({
+    label: "核对第 " + (i + 1) + " 项",
+    ok: true,
+  }));
+  const result = {
+    ...savedReport,
+    turns: [
+      {
+        ...savedReport.turns[0],
+        empty: false,
+        steps,
+        blocks: [
+          { kind: "bar", field: "expenses", dataset: "a" },
+          {
+            kind: "section",
+            finding: {
+              operation: "sum",
+              field: "expenses",
+              unit: "CNY",
+              value: "12.80",
+              observation: "",
+              labels: [],
+              rows: [],
+            },
+            dataset: "a",
+            advice: "",
+          },
+        ],
+        sources: {
+          a: {
+            spec: {
+              group: "account",
+              account: "Expenses",
+              month: "",
+              merchant: "",
+            },
+            rows: [
+              {
+                label: "Expenses:Food",
+                income: "0",
+                expenses: "12.80",
+                net: "-12.80",
+              },
+            ],
+            totals: null,
+            truncated: false,
+            details: [],
+          },
+        },
+      },
+    ],
+  };
+  mount((path) =>
+    path === "step"
+      ? ok({ ...preview, sequence: 1, phase: "ready", steps, report: result })
+      : ok(preview),
+  );
+  await screen.findByText("金额保护已开启");
+  await ask();
+  click("确认发送");
+  const heading = await screen.findByText("8 个步骤");
+  expect(screen.getByText("整理科目数据")).toBeVisible();
+  expect(screen.getByText("生成 1 张图表")).toBeVisible();
+  expect(screen.getByText("核对 1 项计算结果")).toBeVisible();
+  expect(screen.getByText("核对第 1 项")).not.toBeVisible();
+  fireEvent.click(heading);
+  expect(screen.getByText("核对第 1 项")).toBeVisible();
 });

@@ -268,3 +268,57 @@ it("查询表标记截断，隐藏的摘要列不显示，百分比和负贡献�
   );
   expect(screen.queryByRole("dialog")).toBeNull();
 });
+
+it("关键发现只用本地证据，把首末月差额、贡献和异常讲清楚", () => {
+  const base = report.turns[0];
+  const turn: Report["turns"][number] = {
+    ...base,
+    blocks: [
+      ...base.blocks,
+      {
+        kind: "section",
+        dataset: "b",
+        advice: "建议核对餐饮明细。",
+        finding: {
+          operation: "contribution",
+          field: "expenses",
+          unit: "CNY",
+          value: "200.10",
+          labels: ["Expenses:Food"],
+          observation: "按首末月增量从高到低",
+          rows: [
+            {
+              label: "Expenses:Food",
+              first: "200",
+              last: "400.10",
+              difference: "200.10",
+              growth: "100.05",
+              contribution: "100.00",
+            },
+          ],
+        },
+      },
+      {
+        kind: "section",
+        dataset: "a",
+        advice: "",
+        finding: {
+          operation: "anomaly",
+          field: "expenses",
+          unit: "CNY",
+          value: null,
+          labels: ["2026-09"],
+          observation: "偏离中位数，建议核对",
+          rows: [],
+        },
+      },
+    ],
+  };
+  render(<ReportPaper report={{ ...report, turns: [turn] }} revision="" />);
+  const lead = screen.getByRole("note", { name: "关键发现" });
+  expect(lead).toHaveTextContent("9 月支出比 8 月增加 ¥200.10");
+  expect(lead).toHaveTextContent("Food");
+  expect(lead).toHaveTextContent("100.00%");
+  expect(lead).toHaveTextContent("9 月支出 ¥400.10");
+  expect(summary(turn)).toContain("Food");
+});

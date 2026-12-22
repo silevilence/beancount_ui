@@ -32,6 +32,7 @@
 }
 .ai-report :is(h1, h2, h3, p) {
   margin: 0;
+  font-family: var(--sans);
   letter-spacing: normal;
 }
 .ai-report h1,
@@ -94,6 +95,7 @@
   color: var(--red);
 }
 .ar-head {
+  scroll-margin-top: 4px;
   margin: -41px 0 14px auto;
   width: fit-content;
   min-height: 41px;
@@ -240,7 +242,10 @@
 .ar-steps summary::-webkit-details-marker {
   display: none;
 }
-.ar-steps[open] summary > .ar-icon:last-child {
+.ar-steps details[open] + .ar-brief {
+  display: none;
+}
+.ar-steps details[open] summary > .ar-icon:last-child {
   transform: rotate(180deg);
 }
 .ar-steps ol {
@@ -595,8 +600,8 @@
     gap: 5px;
   }
   .ar-workspace {
-    min-height: 540px;
-    height: calc(100dvh - 135px);
+    min-height: 498px;
+    height: calc(100dvh - 134px);
   }
   .ar-assistant,
   .ar-modal-body,
@@ -624,5 +629,20 @@
 @media (max-height: 600px) {
   .ar-workspace {
     min-height: 510px;
+  }
+}
+
+@media (max-width: 450px) {
+  .app:has(.ai-report) .page-nav {
+    gap: 4px;
+    justify-content: space-between;
+  }
+  .app:has(.ai-report) .page-nav button {
+    font-size: 12px;
+    letter-spacing: 0;
+    flex: auto;
+    text-align: center;
+    padding: 6px 4px;
+    min-height: 40px;
   }
 }

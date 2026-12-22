@@ -7,6 +7,8 @@ import {
   duration,
   interval,
   modeName,
+  groups,
+  type ReportTurn,
   type Step,
   type Archive,
 } from "./types";
@@ -24,35 +26,63 @@ function Progress({
   steps,
   busy,
   finished,
+  turn,
 }: {
   steps: Step[];
   busy: boolean;
   finished: boolean;
+  turn?: ReportTurn;
 }) {
+  const compact =
+    !!turn && steps.length > 5 && steps.every((step) => step.ok) && !turn.empty;
+  const overview: string[] = [];
+  if (compact) {
+    const kinds = Array.from(
+      new Set(Object.values(turn.sources).map((d) => groups[d.spec.group])),
+    );
+    const charts = turn.blocks.filter((b) => "field" in b);
+    const facts = turn.blocks.filter((b) => b.kind === "section");
+    overview.push("整理" + kinds.join("、") + "数据");
+    if (facts.length) overview.push("核对 " + facts.length + " 项计算结果");
+    if (charts.length) overview.push("生成 " + charts.length + " 张图表");
+    overview.push("汇总报告与数据来源");
+  }
   return (
-    <details className="ar-steps" open>
-      <summary>
-        <Icon name="spark" />
-        {busy ? "正在分析" : finished ? "分析完成" : "执行记录"}
-        <small>{steps.length} 个步骤</small>
-        <Icon name="down" />
-      </summary>
-      <ol>
-        {steps.map((step, i) => (
-          <li key={i}>
-            <Icon name={step.ok ? "check" : "warn"} />
-            {step.label}
-            {!step.ok && " · 已拒绝"}
-          </li>
-        ))}
-        {busy && (
-          <li>
-            <Icon name="dots" />
-            等待模型响应…
-          </li>
-        )}
-      </ol>
-    </details>
+    <div className="ar-steps">
+      <details open={!compact}>
+        <summary>
+          <Icon name="spark" />
+          {busy ? "正在分析" : finished ? "分析完成" : "执行记录"}
+          <small>{steps.length} 个步骤</small>
+          <Icon name="down" />
+        </summary>
+        <ol>
+          {steps.map((step, i) => (
+            <li key={i}>
+              <Icon name={step.ok ? "check" : "warn"} />
+              {step.label}
+              {!step.ok && " · 已拒绝"}
+            </li>
+          ))}
+          {busy && (
+            <li>
+              <Icon name="dots" />
+              等待模型响应…
+            </li>
+          )}
+        </ol>
+      </details>
+      {compact && (
+        <ol className="ar-brief">
+          {overview.map((label) => (
+            <li key={label}>
+              <Icon name="check" />
+              {label}
+            </li>
+          ))}
+        </ol>
+      )}
+    </div>
   );
 }
 export default function AnalysisPage({
@@ -81,6 +111,7 @@ export default function AnalysisPage({
     notice,
   } = state;
   const input = useRef<HTMLTextAreaElement>(null);
+  const header = useRef<HTMLDivElement>(null);
   const thread = useRef<HTMLDivElement>(null);
   const paper = useRef<HTMLDivElement>(null);
   const ready = !!options?.model.configured && !!scope?.currency;
@@ -95,6 +126,11 @@ export default function AnalysisPage({
         "哪几个月的结余偏低？",
       ]
     : prompts;
+  useEffect(() => {
+    const head = header.current;
+    if (options && head && head.parentElement!.clientWidth <= 800)
+      head.scrollIntoView?.({ block: "start" });
+  }, [options, mode, archive]);
   useEffect(() => {
     const el = thread.current;
     if (el) el.scrollTop = el.scrollHeight;
@@ -128,7 +164,7 @@ export default function AnalysisPage({
 
   return (
     <section className="ai-report" aria-label="AI 分析工作区">
-      <div className="ar-head">
+      <div ref={header} className="ar-head">
         <h1>
           <Icon name="spark" />
           AI 分析
@@ -265,7 +301,12 @@ export default function AnalysisPage({
                   report.turns.map((turn, i) => (
                     <Fragment key={i}>
                       <div className="ar-bubble">{turn.question}</div>
-                      <Progress steps={turn.steps} busy={false} finished />
+                      <Progress
+                        steps={turn.steps}
+                        busy={false}
+                        finished
+                        turn={turn}
+                      />
                       <p>{summary(turn)}</p>
                     </Fragment>
                   ))}

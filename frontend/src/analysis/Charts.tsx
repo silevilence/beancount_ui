@@ -2,6 +2,7 @@ import { useId, useState } from "react";
 import { money } from "../format";
 import {
   fields,
+  labelText,
   type Field,
   type Row,
   type Source,
@@ -137,10 +138,16 @@ function Lines({
   const [point, set] = useState<number>();
   const keys: Field[] = field === "both" ? ["income", "expenses"] : [field];
   const values = keys.flatMap((k) => rows.map((r) => Number(r[k])));
-  const min = Math.min(0, ...values),
-    max = Math.max(0, ...values);
-  const span = max - min || 1;
-  const upper = min + span;
+  const low = Math.min(0, ...values),
+    high = Math.max(0, ...values);
+  const raw = (high - low || 1) / 4;
+  const scale = Math.pow(10, Math.floor(Math.log10(raw)));
+  const step =
+    ([1, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10].find((n) => n * scale >= raw) ?? 10) *
+    scale;
+  const upper = Math.ceil((high || (low === 0 ? 1 : 0)) / step) * step;
+  const span = upper - Math.floor(low / step) * step;
+  const intervals = Math.round(span / step);
   const x = (i: number) => (i * 500) / (rows.length - 1);
   const y = (v: number) => (200 * (upper - v)) / span;
   const caption = (row: Row) =>
@@ -173,9 +180,13 @@ function Lines({
             minWidth: Math.max(168, (rows.length - 1) * (compact ? 39 : 66)),
           }}
         >
-          {Array.from({ length: 5 }, (_, i) => (
-            <div key={i} className="ar-gridline" style={{ top: 25 * i + "%" }}>
-              <span>{describe(upper - (span * i) / 4)}</span>
+          {Array.from({ length: intervals + 1 }, (_, i) => (
+            <div
+              key={i}
+              className="ar-gridline"
+              style={{ top: (100 * i) / intervals + "%" }}
+            >
+              <span>{describe((Math.round(upper / step) - i) * step)}</span>
             </div>
           ))}
           <svg
@@ -273,7 +284,11 @@ function Pie({
           })}
         </svg>
         <div role="status">
-          <small>{active?.label || "总" + fields[field]}</small>
+          <small>
+            {active
+              ? labelText(data.spec.group, active.label)
+              : "总" + fields[field]}
+          </small>
           <strong>{amount(active?.[field] ?? total, unit)}</strong>
         </div>
       </div>
@@ -291,7 +306,7 @@ function Pie({
             }}
           >
             <i style={{ background: slices[i] }} />
-            <span>{r.label || "未填写"}</span>
+            <span title={r.label}>{labelText(data.spec.group, r.label)}</span>
             <b>{values[i].toFixed(1)}%</b>
           </button>
         ))}
@@ -320,7 +335,9 @@ function Bars({
       {data.rows.map((row, i) => (
         <div key={i}>
           <div className="ar-row">
-            <span>{row.label || "未填写"}</span>
+            <span title={row.label}>
+              {labelText(data.spec.group, row.label)}
+            </span>
             <b>{amount(row[field], unit)}</b>
           </div>
           <div className="ar-track">

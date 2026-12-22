@@ -62,6 +62,7 @@ def test_no_arbitrary_comparison_or_inference_from_truncated_data(book):
 
 def test_growth_contribution_and_safe_projection(book):
     result = check(book, "contribution", "account")
+    assert result.value == "15"
     assert result.rows == [
         {
             "label": "Expenses:Food",

@@ -118,6 +118,7 @@ def category_history(book: Book, result: Dataset, finding: Finding):
 
     first, last = month_values(first_month), month_values(last_month)
     difference = sum(last.values(), Decimal(0)) - sum(first.values(), Decimal(0))
+    finding.value = format(difference, "f")
     for row in result.rows:
         name = row["label"]
         a, b = first.get(name, Decimal(0)), last.get(name, Decimal(0))
