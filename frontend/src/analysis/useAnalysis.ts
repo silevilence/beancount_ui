@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { api, post, reasonOf } from "../api";
 import {
   defaultScope,
+  duration,
   prefix,
   type Options,
   type Scope,
@@ -176,6 +177,7 @@ export function useAnalysis(onDone: () => void) {
   }
   function stop(message = "已停止分析，后续请求已取消。") {
     discard();
+    setPreview(undefined);
     setBusy(null);
     setNotice(message);
   }
@@ -184,14 +186,13 @@ export function useAnalysis(onDone: () => void) {
     if (!preview || current.current || !active.current) return;
     const task = new AbortController();
     current.current = task;
-    setPreview(undefined);
     setBusy("running");
     setSteps([]);
     setSent(question.trim());
     setClarifying(false);
     timeout.current = window.setTimeout(
-      () => stop("分析已超过 3 分钟，已停止。"),
-      180000,
+      () => stop("分析已超过 " + duration(preview.time_limit) + "，已停止。"),
+      preview.time_limit * 1000,
     );
     let sequence = preview.sequence;
     try {
@@ -241,6 +242,7 @@ export function useAnalysis(onDone: () => void) {
     } finally {
       if (!task.signal.aborted) {
         discard();
+        setPreview(undefined);
         setBusy(null);
       }
     }

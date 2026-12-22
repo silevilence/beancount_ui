@@ -501,3 +501,31 @@ def test_blocked_before_sending_is_not_in_request_records(client, monkeypatch):
     state = run(client, preview)
     assert not calls and state["phase"] == "error"
     assert "过长" in state["note"] and state["request"] is None
+
+
+def test_budget_reached_after_adding_evidence_keeps_verified_turn(client, monkeypatch):
+    monkeypatch.setattr("beancount_ui.analysis.session.CALL_LIMIT", 3)
+    monkeypatch.setattr("beancount_ui.analysis.session.TIME_LIMIT", 85)
+
+    def model(body, n):
+        if n == 1:
+            return reply(("get_statistics", {"group": "month"}))
+        key = json.loads(body["messages"][-1]["content"])["id"]
+        return reply(
+            ("add_metric", {"dataset": key}), ("add_table", {"dataset": key}), ("finish_report", {})
+        )
+
+    data, preview, calls = setup_run(client, monkeypatch, model, question="隐藏 7788.99")
+    finished = run(client, preview)
+    assert len(calls) == 2 and len(finished["steps"]) == 3
+    assert finished["phase"] == "ready"
+    assert any("上限" in w for w in finished["report"]["turns"][0]["warnings"])
+    assert preview["limit"] == 3 and preview["time_limit"] == 85
+    assert (
+        preview["question"] == json.loads(preview["request"]["messages"][-1]["content"])["question"]
+    )
+    assert "7788.99" not in str(preview)
+    assert client.post(
+        BASE + "/save", json={"ticket": preview["ticket"], "title": "本轮结果"}
+    ).is_success
+    assert follow(client, data, finished).is_success

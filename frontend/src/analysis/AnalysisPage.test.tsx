@@ -32,6 +32,8 @@ const request = {
   tools: [],
 };
 const preview = {
+  question: "查餐饮〔数字〕元",
+  time_limit: 180,
   ticket: "private",
   phase: "preview",
   request,
@@ -516,4 +518,33 @@ it("发出前拦截的步骤不计入模型可见记录", async () => {
   click("确认发送");
   await screen.findByText(/本次未发送/);
   expect(screen.queryByText("模型可见记录")).toBeNull();
+});
+
+it("预览直接使用处理后的问题，分析进度和停止时间依据本轮额度", async () => {
+  const pending = Promise.withResolvers<unknown>();
+  mount((path) =>
+    path === "step"
+      ? pending.promise
+      : ok({
+          ...preview,
+          request: { ...request, messages: [] },
+          question: "处理后的问题",
+          limit: 3,
+          time_limit: 85,
+        }),
+  );
+  await screen.findByText("金额保护已开启");
+  await ask();
+  expect(screen.getByText("处理后的问题")).toBeVisible();
+  vi.useFakeTimers();
+  try {
+    click("确认发送");
+    expect(screen.getByText(/0 \/ 3 · 最长 85 秒/)).toBeVisible();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(85001);
+    });
+    expect(screen.getByText(/已超过 85 秒/)).toBeVisible();
+  } finally {
+    vi.useRealTimers();
+  }
 });

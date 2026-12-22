@@ -4,6 +4,7 @@ import { Icon } from "./shared";
 import { PreviewDialog, Records, SettingsDialog } from "./Privacy";
 import {
   guardName,
+  duration,
   interval,
   modeName,
   type Step,
@@ -315,9 +316,12 @@ export default function AnalysisPage({
                     ))}
                   </div>
                 )}
-                {running ? (
+                {running && preview ? (
                   <div className="ar-running" role="status">
-                    <p>工具调用 {steps.length} / 20 · 最长 3 分钟</p>
+                    <p>
+                      工具调用 {steps.length} / {preview.limit} · 最长{" "}
+                      {duration(preview.time_limit)}
+                    </p>
                     <button className="ghost" onClick={() => state.stop()}>
                       <Icon name="stop" />
                       停止分析
@@ -444,8 +448,8 @@ export default function AnalysisPage({
                       ? "基于同一份账本快照进行查询与计算。"
                       : "按月查看收支、对比分类，找出变化最大的开支。"}
                   </p>
-                  {running ? (
-                    <progress max={20} value={steps.length} />
+                  {running && preview ? (
+                    <progress max={preview.limit} value={steps.length} />
                   ) : (
                     <>
                       {ready && (
@@ -481,7 +485,7 @@ export default function AnalysisPage({
               }}
             />
           )}
-          {preview && (
+          {preview && !running && (
             <PreviewDialog
               options={options}
               scope={scope}

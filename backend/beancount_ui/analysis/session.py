@@ -46,7 +46,10 @@ def instructions():
         "用 add_metric 添加总览，用 add_chart 添加双线趋势图和支出构成图。"
         "增长来源用 contribution，异常用 anomaly。对每个关键计算用 add_section 写入发现和建议。"
         "可在一次回复中并列调用多个独立工具。先查到真实编号，再用编号，不要发明编号。"
-        "缺少商家或明细权限时用 clarify(detail)。最多调用二十次工具。"
+        "缺少商家或明细权限时用 clarify(detail)。"
+        f"本轮最多调用 {CALL_LIMIT} 次工具，包含结束调用。优先在三次回复内完成。"
+        "综合分析通常只需两次查询、两次关键计算及其展示，先完成核心图表和结论。"
+        "不要额外重复查询每个分类，也无需逐行计算。"
         "追问时 previous 是已授权的历史问题、可直接复用的 dataset 和计算结果。"
         "仅追加与新问题有关的内容；若有补充条件，请结合原问题回答。"
     )
@@ -125,6 +128,8 @@ class Session:
             "ticket": self.ticket,
             "sequence": 0,
             "phase": "preview",
+            "question": self.prompt["question"],
+            "time_limit": TIME_LIMIT,
             "request": chat_payload(config, self.messages, self.definitions),
             "revision": self.tools.book.revision,
             "stale": self.tools.book.stale,
@@ -257,9 +262,20 @@ class Session:
                 replies.append(
                     {"role": "tool", "tool_call_id": key, "content": encode(outcome.data)}
                 )
-            if self.failures >= 3 or len(self.steps) >= CALL_LIMIT:
+            if self.failures >= 3:
                 self.phase = "error"
-                self.note = "工具调用连续失败或已达次数上限，请调整问题后重试"
+                self.note = "工具调用多次失败，请调整问题后重试"
+                break
+            if len(self.steps) >= CALL_LIMIT:
+                self.note = f"本轮已达 {CALL_LIMIT} 次工具调用上限。"
+                if self.tools.layout.blocks:
+                    self.phase = "ready"
+                    self.tools.layout.warnings.append(
+                        self.note + "仅展示已生成的内容，可以继续追问。"
+                    )
+                else:
+                    self.phase = "error"
+                    self.note += "请缩小范围或简化问题重试。"
                 break
         if calls and self.phase == "running":
             self.messages.append({"role": "assistant", "content": None, "tool_calls": calls})

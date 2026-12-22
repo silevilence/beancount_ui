@@ -3,6 +3,7 @@ import { Notice, Segmented } from "../ui";
 import { Dialog, Icon } from "./shared";
 import {
   guardName,
+  duration,
   halfYear,
   interval,
   modeName,
@@ -180,8 +181,6 @@ export function PreviewDialog({
   confirm: () => void;
   adjust: () => void;
 }) {
-  const user = preview.request.messages.at(-1);
-  const question = JSON.parse(user!.content!).question;
   return (
     <Dialog
       title="发送预览"
@@ -206,7 +205,7 @@ export function PreviewDialog({
         <Notice tone="warn">账本校验失败，将使用上一次有效快照。</Notice>
       )}
       <h3>模型将看到的问题</h3>
-      <pre>{question}</pre>
+      <pre>{preview.question}</pre>
       <p>
         {scope.protect
           ? "请核对遮蔽后的内容。受保护数字不会参与问题中的自定义比较，日期以所选范围为准。"
@@ -232,7 +231,7 @@ export function PreviewDialog({
           ? "允许按权限查询流水。"
           : "不发送商家、摘要或交易明细。"}
         排名和趋势可能透露消费习惯。确认后可连续调用工具，最多 {preview.limit}{" "}
-        次，可能消耗模型额度。
+        次，最长 {duration(preview.time_limit)}，可能消耗模型额度。
       </p>
       <details>
         <summary>查看首轮完整请求（不含密钥）</summary>

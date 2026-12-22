@@ -53,6 +53,8 @@ export interface Payload {
   tools: unknown[];
 }
 export interface Preview {
+  question: string;
+  time_limit: number;
   ticket: string;
   sequence: number;
   revision: string;
@@ -60,6 +62,8 @@ export interface Preview {
   limit: number;
   request: Payload;
 }
+export const duration = (seconds: number) =>
+  seconds % 60 === 0 ? seconds / 60 + " 分钟" : seconds + " 秒";
 export interface Step {
   label: string;
   ok: boolean;
