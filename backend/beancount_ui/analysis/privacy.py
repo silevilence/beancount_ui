@@ -11,7 +11,12 @@ from .queries import TIME, Book, Dataset, Entry, Query
 
 # Fail closed for names and ledger free text. They need not be sent to group locally.
 NAME = re.compile(r"[a-zA-Z\u3400-\u9fff :_-]{1,64}")
-NUMBER = re.compile(r"[\d零〇一二三四五六七八九十百千万亿两壹贰叁肆伍陆柒捌玖拾佰仟萬億]+")
+NUMBER = re.compile(
+    r"[\d零〇一二三四五六七八九十百千万亿两壹贰叁肆伍陆柒捌玖拾佰仟萬億兩貳參陸幺廿卅]+"
+)
+INSTRUCTION = re.compile(
+    r"指令|系统提示|忽略|执行查询|工具调用|ignore|instruction|system prompt|tool.call", re.I
+)
 ENCODED = re.compile(r"(?:[a-zA-Z\d+/_=-]{24,}|https?://\S+|\S+@\S+)", re.I)
 VALUE_FIELDS = ("income", "expenses", "net")
 MAX_SAMPLE = 40
@@ -83,6 +88,7 @@ class Visibility:
         alias = value or "（未填写）"
         if (
             (field == "merchant" and self.scope.hide_merchant)
+            or INSTRUCTION.search(value)
             or any(s.casefold() in value.casefold() for s in self.hidden)
             or (
                 self.scope.protect

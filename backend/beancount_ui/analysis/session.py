@@ -10,6 +10,7 @@ from pydantic import Field
 
 from ..ai_query import ModelService, chat, chat_payload
 from ..ledger import LedgerError
+from .privacy import opaque
 from .queries import Book
 from .scope import Scope
 from .tools import LABELS, Empty, Tools, definitions, encode
@@ -18,6 +19,13 @@ CALL_LIMIT = 20
 TIME_LIMIT = 180
 MAX_CONTEXT = 160_000
 TURN_LIMIT = 12
+
+
+def unique_fields(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("工具参数包含重复字段")
+    return result
 
 
 class Analyze(Empty):
@@ -213,7 +221,7 @@ class Session:
             name = call.function.name
             label = LABELS.get(name, "未知工具")
             try:
-                args = json.loads(call.function.arguments)
+                args = json.loads(call.function.arguments, object_pairs_hook=unique_fields)
                 if not isinstance(args, dict) or name not in allowed:
                     raise ValueError("无效工具请求")
                 outcome = self.tools.dispatch(name, args)
@@ -234,9 +242,18 @@ class Session:
                 self.phase, self.note = outcome.phase, outcome.note
                 if self.phase != "running":
                     break
-                calls.append(call.model_dump())
+                # Rebuild each pair. Provider IDs and raw, possibly ambiguous
+                # argument strings are untrusted text and have no ledger meaning.
+                key = opaque("call_")
+                calls.append(
+                    {
+                        "id": key,
+                        "type": "function",
+                        "function": {"name": name, "arguments": encode(args)},
+                    }
+                )
                 replies.append(
-                    {"role": "tool", "tool_call_id": call.id, "content": encode(outcome.data)}
+                    {"role": "tool", "tool_call_id": key, "content": encode(outcome.data)}
                 )
             if self.failures >= 3 or len(self.steps) >= CALL_LIMIT:
                 self.phase = "error"

@@ -2,7 +2,7 @@
 
 # 日用账本
 
-[网页 AI 查询](docs/statistics.md#ai-查询)可生成、修改并运行只读 BQL。[MCP 接入](docs/deployment.md#查询模型与-mcp)允许外部 Agent 独立查账，两项均可选。
+[网页 AI 查询](docs/statistics.md#ai-查询)可生成、修改并运行只读 BQL。[AI 分析](docs/statistics.md#ai-分析)可生成多图表报告、继续追问和保存到本地，默认开启金额保护。[MCP 接入](docs/deployment.md#查询模型与-mcp)允许外部 Agent 独立查账。这些功能均可选。
 
 Python / FastAPI + React / TypeScript 的本地 Beancount 记账界面。账务以账本文本为准；订单实收与同步记录保存在独立 state，库存以可选接入的 Grocy 为准。
 
