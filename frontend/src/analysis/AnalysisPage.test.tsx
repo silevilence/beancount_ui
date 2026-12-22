@@ -139,3 +139,98 @@ it("配置版本失效不重发，预览失败仍保留问题", async () => {
     0,
   );
 });
+
+const savedReport = {
+  ...options,
+  scope: {
+    start: "2026-06-01",
+    end: "2026-11-30",
+    currency: "CNY",
+    mode: "summary",
+    protect: true,
+    share_amounts: false,
+    hide_note: false,
+    hide_merchant: false,
+  },
+  turns: [
+    {
+      question: "查餐饮 9999 元",
+      steps: [{ label: "汇总账本收支", ok: true }],
+      warnings: [],
+      sources: {},
+      blocks: [],
+      empty: true,
+    },
+  ],
+};
+it("每次追问都预览，权限不足或失败保留原报告，成功后追加章节", async () => {
+  const previews: any[] = [];
+  mount((path, data) => {
+    if (path === "preview") {
+      previews.push(data);
+      return ok({ ...preview, ticket: "ticket" + previews.length });
+    }
+    if (path === "cancel") return ok({});
+    const result = {
+      ...preview,
+      ...data,
+      sequence: 1,
+      steps: savedReport.turns[0].steps,
+      phase: "ready",
+      report: savedReport,
+    };
+    if (previews.length === 2)
+      return ok({
+        ...result,
+        phase: "clarification",
+        note: "请授权商家权限",
+        report: null,
+      });
+    if (previews.length === 3)
+      return ok({
+        ...result,
+        phase: "error",
+        note: "模型连接失败",
+        report: null,
+      });
+    if (previews.length === 4)
+      return ok({
+        ...result,
+        report: {
+          ...savedReport,
+          turns: [
+            ...savedReport.turns,
+            { ...savedReport.turns[0], question: "按月对比" },
+          ],
+        },
+      });
+    return ok(result);
+  });
+  await screen.findByText("金额保护已开启");
+  await ask();
+  click("确认发送");
+  await screen.findByText("收支分析报告");
+  expect(field()).toHaveAttribute("placeholder", "继续追问这份报告…");
+  for (const [q, label] of [
+    ["看商家排行", "请授权商家权限"],
+    ["比较变化", "模型连接失败"],
+    ["按月对比", "追问 1 · 按月对比"],
+  ]) {
+    fireEvent.change(field(), { target: { value: q } });
+    click("发送问题");
+    await screen.findByText("确认发送");
+    click("确认发送");
+    await screen.findByText(label);
+    expect(screen.getByText("收支分析报告")).toBeVisible();
+  }
+  expect(previews.map((d) => d.parent)).toEqual([
+    undefined,
+    "ticket1",
+    "ticket2",
+    "ticket2",
+  ]);
+  expect(JSON.stringify(previews[1])).not.toContain("9999");
+  expect(screen.getByRole("log")).toHaveTextContent("查餐饮 9999 元");
+  click("模型可见记录");
+  expect(screen.getByRole("dialog")).toHaveTextContent("第 4 轮");
+});

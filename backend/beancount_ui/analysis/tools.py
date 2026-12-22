@@ -127,6 +127,57 @@ class Tools:
         self.layout = Layout()
         self.datasets: dict[str, Dataset] = {}
         self.findings: dict[str, Finding] = {}
+        self.prior: set[str] = set()
+
+    def resume(self, previous: "Tools", context: list[dict]):
+        # Keep references within the same authorization. A cancelled branch must
+        # never clear the parent's aliases or reset the shared drill-down budget.
+        self.budget = previous.budget
+        self.view.names = previous.view.names.copy()
+        self.view.originals = previous.view.originals.copy()
+        for item in context:
+            for source in item["sources"]:
+                key = source["id"]
+                self.datasets[key] = previous.datasets[key]
+            for finding in item["findings"]:
+                key = finding["id"]
+                self.findings[key] = previous.findings[key]
+        self.prior = set(self.datasets) | set(self.findings)
+
+    @property
+    def has_results(self):
+        return bool(
+            self.layout.blocks
+            or self.datasets.keys() - self.prior
+            or self.findings.keys() - self.prior
+        )
+
+    def context(self, turn):
+        # Re-project from server-owned datasets, never use the restored report as a message.
+        sources = []
+        for key in turn["sources"]:
+            spec = self.datasets[key].spec
+            item = {"id": key, "group": spec.group, "month": spec.month}
+            for field in ("account", "merchant"):
+                if value := getattr(spec, field):
+                    item[field] = self.view.name(field, value)
+            sources.append(item)
+        findings = []
+        for block in turn["blocks"]:
+            if block["kind"] == "section":
+                result = self.findings[block["finding"]["id"]]
+                findings.append(
+                    {
+                        **result.visible(self.view),
+                        "operation": result.operation,
+                        "field": result.field,
+                    }
+                )
+        return {
+            "question": self.view.question(turn["question"]),
+            "sources": sources,
+            "findings": findings,
+        }
 
     def info(self):
         scope = self.book.scope
@@ -176,8 +227,10 @@ class Tools:
             result = self.book.bql(Bql.model_validate(args).query)
         else:
             spec = Query.model_validate(args)
-            if not self.book.scope.deep and "merchant" in args:
-                raise ValueError("未授权商家")
+            if not self.book.scope.permits(spec.group) or (
+                not self.book.scope.deep and "merchant" in args
+            ):
+                return Outcome({}, "clarification", CLARIFICATIONS["detail"])
             spec = spec.model_copy(
                 update={
                     "account": self.view.filter("account", spec.account),

@@ -35,6 +35,9 @@ export function useAnalysis(onDone: () => void) {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [report, setReport] = useState<Report>();
+  const [partial, setPartial] = useState(false);
+  const [sent, setSent] = useState("");
+  const [clarifying, setClarifying] = useState(false);
   const [steps, setSteps] = useState<Step[]>([]);
   const [requests, setRequests] = useState<Payload[]>([]);
   const current = useRef<AbortController | null>(null);
@@ -60,6 +63,9 @@ export function useAnalysis(onDone: () => void) {
     setError("");
     setNotice("");
     setReport(undefined);
+    setPartial(false);
+    setSent("");
+    setClarifying(false);
     setRequests([]);
     setSteps([]);
     setPreview(undefined);
@@ -113,7 +119,12 @@ export function useAnalysis(onDone: () => void) {
     try {
       const data = await send<Preview>(
         "/preview",
-        { version: options.model.version, scope, question: question.trim() },
+        {
+          version: options.model.version,
+          scope,
+          question: question.trim(),
+          parent: ticket.current,
+        },
         task.signal,
       );
       if (task.signal.aborted) {
@@ -149,7 +160,8 @@ export function useAnalysis(onDone: () => void) {
     setPreview(undefined);
     setBusy("running");
     setSteps([]);
-    setRequests([]);
+    setSent(question.trim());
+    setClarifying(false);
     timeout.current = window.setTimeout(
       () => stop("分析已超过 3 分钟，已停止。"),
       180000,
@@ -169,16 +181,28 @@ export function useAnalysis(onDone: () => void) {
         setSteps(next.steps);
         setRequests((prev) => [...prev, next.request]);
         if (next.phase === "running") continue;
-        if (next.phase === "ready" && next.report) {
+        if (
+          (next.phase === "ready" && next.report) ||
+          next.phase === "clarification"
+        ) {
           release(ticket.current);
           ticket.current = preview.ticket;
           active.current = undefined;
-          setReport(next.report);
           setQuestion("");
-          onDone();
-        } else if (next.phase === "clarification") setNotice(next.note);
-        else {
-          if (next.report && !report) setReport(next.report);
+          if (next.phase === "clarification") {
+            setClarifying(true);
+            setNotice(next.note);
+          } else if (next.report) {
+            setReport(next.report);
+            setSent("");
+            setPartial(false);
+            onDone();
+          }
+        } else {
+          if (next.report && (!report || partial)) {
+            setReport(next.report);
+            setPartial(true);
+          }
           setError(next.note || "未能生成报告");
         }
         break;
@@ -203,6 +227,9 @@ export function useAnalysis(onDone: () => void) {
     error,
     notice,
     report,
+    partial,
+    sent,
+    clarifying,
     steps,
     requests,
     load,

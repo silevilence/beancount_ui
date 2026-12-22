@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import { Notice, Segmented } from "../ui";
 import { Icon } from "./shared";
 import { PreviewDialog, Records, SettingsDialog } from "./Privacy";
@@ -71,14 +71,35 @@ export default function AnalysisPage({
   } = state;
   const input = useRef<HTMLTextAreaElement>(null);
   const thread = useRef<HTMLDivElement>(null);
+  const paper = useRef<HTMLDivElement>(null);
   const ready = !!options?.model.configured && !!scope?.currency;
   const running = busy === "running";
   const submit = ready && !busy && !!question.trim();
-  const finished = !!report && !error && !busy;
+  const finished = !!report && !state.partial;
+  const suggestions = finished
+    ? [
+        scope?.mode === "deep"
+          ? "餐饮增长主要来自哪些商家？"
+          : "哪些分类对支出增长贡献最大？",
+        "哪几个月的结余偏低？",
+      ]
+    : prompts;
   useEffect(() => {
     const el = thread.current;
     if (el) el.scrollTop = el.scrollHeight;
-  }, [steps, notice, error]);
+  }, [steps, notice, error, report]);
+  useEffect(() => {
+    const el = paper.current;
+    if (!el || !report) return;
+    const last = el.querySelector<HTMLElement>(".ar-turn:last-of-type");
+    el.scrollTop =
+      report.turns.length > 1 && last
+        ? el.scrollTop +
+          last.getBoundingClientRect().top -
+          el.getBoundingClientRect().top -
+          16
+        : 0;
+  }, [report]);
   const edit = () => setDialog("settings");
   const close = () => setDialog(undefined);
   function fill(value: string) {
@@ -193,28 +214,27 @@ export default function AnalysisPage({
                 {options.stale && !report && (
                   <Notice tone="warn">账本有错误，将使用上次有效快照。</Notice>
                 )}
-                {(running || report || !!steps.length || notice) && (
+                {finished &&
+                  report.turns.map((turn, i) => (
+                    <Fragment key={i}>
+                      <div className="ar-bubble">{turn.question}</div>
+                      <Progress steps={turn.steps} busy={false} finished />
+                      <p>{summary(turn)}</p>
+                    </Fragment>
+                  ))}
+                {finished && (
+                  <button
+                    className="ar-quiet ar-link"
+                    onClick={() => setMode("report")}
+                  >
+                    <Icon name="file" />
+                    查看报告
+                  </button>
+                )}
+                {state.sent && (
                   <>
-                    <div className="ar-bubble">
-                      {report?.turns.at(-1)?.question || question}
-                    </div>
-                    <Progress
-                      steps={steps}
-                      busy={running}
-                      finished={finished}
-                    />
-                    {finished && report && (
-                      <p>{summary(report.turns.at(-1)!)}</p>
-                    )}
-                    {finished && (
-                      <button
-                        className="ar-quiet ar-link"
-                        onClick={() => setMode("report")}
-                      >
-                        <Icon name="file" />
-                        查看报告
-                      </button>
-                    )}
+                    <div className="ar-bubble">{state.sent}</div>
+                    <Progress steps={steps} busy={running} finished={false} />
                   </>
                 )}
                 {notice && <Notice>{notice}</Notice>}
@@ -235,9 +255,9 @@ export default function AnalysisPage({
                 )}
               </div>
               <div className="ar-compose">
-                {!busy && ready && !report && !question && (
+                {!busy && ready && !state.clarifying && !question && (
                   <div className="ar-prompts">
-                    {prompts.map((p) => (
+                    {suggestions.map((p) => (
                       <button
                         className="ar-quiet"
                         key={p}
@@ -282,7 +302,13 @@ export default function AnalysisPage({
                             e.currentTarget.form?.requestSubmit();
                           }
                         }}
-                        placeholder="输入要分析的问题…"
+                        placeholder={
+                          state.clarifying
+                            ? "补充分析条件…"
+                            : finished
+                              ? "继续追问这份报告…"
+                              : "输入要分析的问题…"
+                        }
                         rows={2}
                       />
                       <div className="ar-row">
@@ -323,7 +349,7 @@ export default function AnalysisPage({
                       >
                         {busy === "preview"
                           ? "准备中…"
-                          : error || notice
+                          : error || (notice && !state.clarifying)
                             ? "重试"
                             : "发送预览"}
                         <Icon name="right" />
@@ -333,7 +359,17 @@ export default function AnalysisPage({
                 )}
               </div>
             </aside>
-            <div className="ar-paper" tabIndex={0} aria-label="分析报告">
+            <div
+              className="ar-paper"
+              ref={paper}
+              tabIndex={0}
+              aria-label="分析报告"
+            >
+              {state.partial && (
+                <Notice tone="warn">
+                  分析未完成，仅显示已核实的部分结果。请重试后再追问或保存。
+                </Notice>
+              )}
               {report ? (
                 <ReportPaper report={report} revision={revision} />
               ) : (

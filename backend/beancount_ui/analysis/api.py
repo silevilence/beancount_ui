@@ -94,7 +94,10 @@ def analysis_router(get_ledger):
     @router.post("/preview")
     def preview(request: Analyze):
         ledger = get_ledger()
-        session = Session(request, Book(ledger, request.scope))
+        if request.parent:
+            session = sessions.get(request.parent).followup(request)
+        else:
+            session = Session(request, Book(ledger, request.scope))
         result = session.preview(ModelService(ledger))
         sessions.keep(session)
         return result

@@ -16,12 +16,14 @@ from .tools import LABELS, Empty, Tools, definitions, encode
 CALL_LIMIT = 20
 TIME_LIMIT = 180
 MAX_CONTEXT = 160_000
+TURN_LIMIT = 12
 
 
 class Analyze(Empty):
     question: str = Field(min_length=1, max_length=1000)
     scope: Scope
     version: str = Field(min_length=1, max_length=128)
+    parent: str | None = Field(None, min_length=1, max_length=128)
 
 
 def instructions():
@@ -36,6 +38,8 @@ def instructions():
         "增长来源用 contribution，异常用 anomaly。对每个关键计算用 add_section 写入发现和建议。"
         "可在一次回复中并列调用多个独立工具。先查到真实编号，再用编号，不要发明编号。"
         "缺少商家或明细权限时用 clarify(detail)。最多调用二十次工具。"
+        "追问时 previous 是已授权的历史问题、可直接复用的 dataset 和计算结果。"
+        "仅追加与新问题有关的内容；若有补充条件，请结合原问题回答。"
     )
 
 
@@ -52,19 +56,47 @@ class Session:
         self.note = ""
         self.started = None
         self.steps = []
+        self.report = None
+        self.context = []
+        self.pending = []
+        self.questions = [request.question.strip()]
+        self.prompt = {
+            "scope": self.tools.info(),
+            "question": self.tools.view.question(request.question.strip()),
+        }
         self.messages = [
             {"role": "system", "content": instructions()},
-            {
-                "role": "user",
-                "content": encode(
-                    {
-                        "scope": self.tools.info(),
-                        "question": self.tools.view.question(request.question.strip()),
-                    }
-                ),
-            },
+            {"role": "user", "content": encode(self.prompt)},
         ]
         self.failures = 0
+
+    def followup(self, request: Analyze):
+        if not self.lock.acquire(blocking=False):
+            raise LedgerError("上一轮分析尚未结束")
+        try:
+            if self.cancelled.is_set() or self.phase not in {"ready", "clarification"}:
+                raise LedgerError("无法继续当前会话，请重新分析")
+            if request.scope != self.request.scope or request.version != self.request.version:
+                raise LedgerError("分析权限或模型已改变，请重新分析")
+            if self.report and len(self.report["turns"]) >= TURN_LIMIT:
+                raise LedgerError("此报告已有 12 轮分析，请保存后重新分析")
+            child = Session(request, self.tools.book)
+            child.report = self.report
+            child.context = self.context[-3:]
+            child.tools.resume(self.tools, child.context)
+            if child.context:
+                child.prompt["previous"] = child.context
+            if self.phase == "clarification":
+                child.questions = self.questions[-2:] + child.questions
+                child.pending = [
+                    *self.pending[-1:],
+                    {"question": self.prompt["question"], "clarify": self.note},
+                ]
+                child.prompt["pending"] = child.pending
+            child.messages[-1]["content"] = encode(child.prompt)
+            return child
+        finally:
+            self.lock.release()
 
     def check(self, service: ModelService):
         if self.cancelled.is_set():
@@ -129,25 +161,29 @@ class Session:
 
     def response(self, payload):
         report = None
-        if self.phase == "ready" and not self.tools.datasets:
+        if self.phase == "ready" and not self.tools.has_results:
             self.phase = "error"
             self.note = "模型没有查询数据，未生成报告"
-        if self.phase in {"ready", "error"} and self.tools.datasets:
+        if self.phase in {"ready", "error"} and self.tools.has_results:
             book = self.tools.book
             turn = self.tools.layout.build(
-                self.request.question,
+                " · 补充：".join(self.questions),
                 self.steps,
                 self.tools.view,
                 self.tools.datasets,
                 self.tools.findings,
+                self.tools.prior,
             )
             report = {
                 "revision": book.revision,
                 "stale": book.stale,
-                "scope": book.scope.model_dump(),
+                "scope": book.scope.model_dump(mode="json"),
                 "today": str(book.today),
-                "turns": [turn],
+                "turns": [*(self.report["turns"] if self.report else []), turn],
             }
+            if self.phase == "ready":
+                self.report = report
+                self.context.append(self.tools.context(turn))
         return {
             "report": report,
             "ticket": self.ticket,
@@ -161,7 +197,7 @@ class Session:
 
     def accept(self, answer, service):
         if not answer.tool_calls:
-            if self.tools.datasets:
+            if self.tools.has_results:
                 self.phase = "ready"
             else:
                 self.phase = "error"

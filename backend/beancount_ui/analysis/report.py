@@ -1,6 +1,7 @@
 """Bind report components to evidence. Only the local response contains restored values."""
 
 import re
+import unicodedata
 from dataclasses import asdict
 from decimal import Decimal
 from typing import Literal
@@ -120,7 +121,8 @@ class Layout:
                 not advice.startswith(("建议", "可以", "可考虑"))
                 or NUMBER.search(advice)
                 or re.search(r"[<>#{}¥$%]|https?://|增长了|下降了", advice)
-                or view.question(advice) != advice
+                or view.question(advice)
+                != (unicodedata.normalize("NFKC", advice) if view.scope.protect else advice)
             ):
                 raise ValueError("建议不能包含无来源的数字或页面代码")
             block = {
@@ -149,14 +151,18 @@ class Layout:
             self.blocks.append(block)
         return {"added": block["kind"]}
 
-    def build(self, question, steps, view, datasets, findings):
+    def build(self, question, steps, view, datasets, findings, prior=None):
         blocks = list(self.blocks)
         warnings = list(self.warnings)
         if any(not step["ok"] for step in steps):
             warnings.append("部分工具请求未通过校验，报告只使用核实过的数据。")
         if not blocks:
             warnings.append("模型没有指定有效的报告布局，已保留可核对的查询结果。")
-            blocks = [{"kind": "table", "dataset": d.id} for d in datasets.values()]
+            blocks = [
+                {"kind": "table", "dataset": d.id}
+                for d in datasets.values()
+                if not prior or d.id not in prior
+            ]
             blocks.extend(
                 {
                     "kind": "section",
@@ -165,6 +171,7 @@ class Layout:
                     "advice": "",
                 }
                 for f in findings.values()
+                if not prior or f.id not in prior
             )
         sources = {
             key: source(view, datasets[key]) for key in dict.fromkeys(b["dataset"] for b in blocks)

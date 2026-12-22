@@ -168,7 +168,7 @@ def test_refused_tools_and_unknown_arguments_never_reach_next_request(client, mo
         if n == 1:
             return reply(("query_bql", {"query": "SELECT number WHERE number > 123456.78"}))
         if n == 2:
-            return reply(("get_statistics", {"group": "transactions"}))
+            return reply(("get_statistics", {"group": "account", "threshold": 500}))
         return reply(("write", {"secret": "authorization"}))
 
     _, state, calls = setup_run(client, monkeypatch, forbidden)
@@ -300,3 +300,104 @@ def test_partial_report_preserves_valid_blocks_without_model_prose(client, monke
     assert "untrusted" not in str(state)
     assert "25.50" in str(state["report"]) and "25.50" not in str(calls)
     assert len(state["report"]["turns"][0]["blocks"]) == 1
+
+
+def follow(client, data, parent, question="再计算支出总额", **changes):
+    return client.post(
+        BASE + "/preview",
+        json={**data, "question": question, "parent": parent["ticket"], **changes},
+    )
+
+
+def test_followup_uses_authorized_references_but_never_replays_report(client, ledger, monkeypatch):
+    def model(body, n):
+        if n == 1:
+            return reply(("get_statistics", {"group": "account"}))
+        if n == 2:
+            return reply(("finish_report", {}))
+        if n == 3:
+            context = json.loads(body["messages"][-1]["content"])["previous"][-1]
+            assert context["question"] == "上次查了〔数字〕"
+            dataset = context["sources"][0]["id"]
+            return reply(("calculate", {"operation": "sum", "dataset": dataset}))
+        if n == 4:
+            finding = json.loads(body["messages"][-1]["content"])
+            return reply(("add_section", {"finding": finding["id"]}), ("finish_report", {}))
+        if n == 5:
+            return reply(("get_statistics", {"group": "merchant"}))
+        return reply(
+            ("add_table", {"dataset": json.loads(body["messages"][-1]["content"])["id"]}),
+            ("finish_report", {}),
+        )
+
+    data, preview, calls = setup_run(
+        client,
+        monkeypatch,
+        model,
+        {**SCOPE, "mode": "deep", "hide_merchant": True},
+        "上次查了25.50",
+    )
+    first = run(client, preview)
+    path = ledger.settings.ledger_dir / "txs/2026/08.bean"
+    path.write_text(path.read_text(encoding="utf-8").replace("25.50", "33.33"), encoding="utf-8")
+    again = follow(client, data, first)
+    assert again.is_success, again.text
+    second = run(client, again.json())
+    assert second["report"]["turns"][0] == first["report"]["turns"][0]
+    assert second["report"]["turns"][1]["blocks"][0]["finding"]["value"] == "25.50"
+    assert len(second["report"]["turns"][1]["blocks"]) == 1
+    client.post(BASE + "/cancel", json={"ticket": first["ticket"]})
+    third = run(client, follow(client, data, second, "商家支出排行").json())
+    assert third["report"]["turns"][:2] == second["report"]["turns"]
+    assert "商家_" in str(third["report"]["turns"][2]) and "33.33" not in str(third["report"])
+    assert third["report"]["revision"] == first["report"]["revision"]
+    for word in ("25.50", "100.12", "街角食堂", "午饭", "33.33", "blocks", "details"):
+        assert word not in str(calls)
+
+
+def test_followup_blocks_new_permissions_expiry_and_unfinished_parent(client, monkeypatch):
+    def model(body, n):
+        if n == 1:
+            return reply(("get_statistics", {"group": "month"}), ("finish_report", {}))
+        if n == 2:
+            return reply(("get_statistics", {"group": "merchant"}))
+        if n == 3:
+            prompt = json.loads(body["messages"][-1]["content"])
+            assert "商家" in prompt["pending"][0]["clarify"]
+            return reply(("finish_report", {}))
+        return reply(("get_statistics", {"group": "account"}), ("finish_report", {}))
+
+    data, preview, calls = setup_run(client, monkeypatch, model)
+    assert follow(client, data, preview).status_code == 409
+    first = run(client, preview)
+    for extra in [{"mode": "deep"}, {"protect": False, "share_amounts": True}, {"currency": "JPY"}]:
+        assert follow(client, data, first, scope=SCOPE | extra).status_code == 409
+    assert follow(client, data, first, version="new").status_code == 409
+    denied = run(client, follow(client, data, first, "哪些商家增长最快？").json())
+    assert denied["phase"] == "clarification" and "权限" in denied["note"]
+    failed = run(client, follow(client, data, denied, "仅看分类").json())
+    assert failed["phase"] == "error" and not failed["report"]
+    assert follow(client, data, failed).status_code == 409
+    retry = run(client, follow(client, data, denied, "仅看分类").json())
+    assert len(retry["report"]["turns"]) == 2
+    client.post(BASE + "/cancel", json={"ticket": retry["ticket"]})
+    assert follow(client, data, retry).status_code == 409
+    assert len(calls) == 4
+
+
+def test_no_cross_session_references_even_with_identical_scope(client, monkeypatch):
+    stolen = None
+
+    def model(body, n):
+        if n == 1:
+            return reply(("get_statistics", {"group": "month"}), ("finish_report", {}))
+        return reply(("add_table", {"dataset": stolen}), ("finish_report", {}))
+
+    data, preview, calls = setup_run(client, monkeypatch, model)
+    first = run(client, preview)
+    stolen = next(iter(first["report"]["turns"][0]["sources"]))
+    separate = client.post(BASE + "/preview", json=data).json()
+    invalid = run(client, separate)
+    assert invalid["phase"] == "error" and not invalid["report"]
+    assert not invalid["steps"][0]["ok"]
+    assert stolen not in str(calls[1])

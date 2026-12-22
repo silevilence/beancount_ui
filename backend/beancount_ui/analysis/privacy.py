@@ -5,6 +5,7 @@ import secrets
 import string
 import unicodedata
 from dataclasses import dataclass
+from threading import Lock
 
 from .queries import TIME, Book, Dataset, Entry, Query
 
@@ -68,7 +69,7 @@ class Visibility:
         text = text.replace("六个完整自然月", "完整半年").replace("六个月", "半年")
         text = ENCODED.sub("〔已隐藏〕", text)
         # Periods are provided separately, so even ambiguous numeric literals can be masked.
-        return NUMBER.sub("〔数字〕", text)
+        return re.sub(r"〔数字〕(?:[.,]〔数字〕)+", "〔数字〕", NUMBER.sub("〔数字〕", text))
 
     def name(self, field: str, value: str):
         if field not in {"account", "merchant", "narration"}:
@@ -165,12 +166,17 @@ class QueryBudget:
     """Bound distinct drill-downs for the whole conversation, including retries."""
 
     def __init__(self):
+        self.lock = Lock()
         self.filters: set[tuple[str, str, str]] = set()
         self.small_groups: set[Entry] = set()
 
     def admit(self, book: Book, spec: Query):
         if not book.scope.protect:
             return
+        with self.lock:
+            self._admit(book, spec)
+
+    def _admit(self, book: Book, spec: Query):
         account = spec.account if spec.account not in {"Expenses", "Income"} else ""
         key = account, spec.merchant, spec.month
         if not any(key) or key in self.filters:
