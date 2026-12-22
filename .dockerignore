@@ -6,6 +6,8 @@
 !backend/
 !backend/beancount_ui/
 !backend/beancount_ui/*.py
+!backend/beancount_ui/analysis/
+!backend/beancount_ui/analysis/*.py
 !frontend/
 !frontend/package.json
 !frontend/package-lock.json

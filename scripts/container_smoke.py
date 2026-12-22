@@ -41,6 +41,10 @@ def api(client, path, payload=None):
 def prepare_requests(client):
     status = api(client, "/api/ledger")
     assert not status["errors"]
+    analysis = api(client, "/api/ai/analysis/options")
+    assert analysis["revision"] == status["revision"] and "CNY" in analysis["currencies"]
+    assert not analysis["model"]["configured"]
+    assert api(client, "/api/ai/analysis/history") == []
     preview = api(client, "/api/sync/preview", {"revision": status["revision"]})
     assert api(client, "/api/sync/connect", {"revision": preview["revision"]})["connected"]
     request = {
@@ -154,6 +158,8 @@ def main():
                 headers={"Authorization": f"Bearer {TOKEN}"},
             ) as client:
                 assert httpx.get(client.base_url.join("/api/ledger")).status_code == 401
+                history_url = client.base_url.join("/api/ai/analysis/history")
+                assert httpx.get(history_url).status_code == 401
                 assert httpx.post(client.base_url.join("/api/commit"), json={}).status_code == 401
                 assert client.get("/").status_code == 200
                 request, journal = prepare_requests(client)
@@ -211,6 +217,7 @@ def main():
                             "auth": "passed",
                             "session_restore": "passed",
                             "frontend": "passed",
+                            "ai_analysis": "passed",
                             "sync": "passed",
                             "recreation": "passed",
                             "draft": "passed",
