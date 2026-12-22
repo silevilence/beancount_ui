@@ -65,11 +65,68 @@ export interface Step {
   ok: boolean;
 }
 export interface ReportTurn {
+  blocks: Block[];
+  sources: Record<string, Source>;
   question: string;
   steps: Step[];
   warnings: string[];
   empty: boolean;
 }
+export const fields = { income: "收入", expenses: "支出", net: "结余" };
+export type Field = keyof typeof fields;
+export const groups = {
+  day: "每日",
+  week: "每周",
+  month: "月度",
+  account: "科目",
+  merchant: "商家",
+  narration: "摘要",
+  transactions: "分录",
+};
+export type Group = keyof typeof groups;
+export type Values = Record<Field, string>;
+export interface Row extends Values {
+  label: string;
+  account?: string;
+  merchant?: string;
+  narration?: string;
+}
+export interface Source {
+  spec: { group: Group; account: string; merchant: string; month: string };
+  rows: Row[];
+  totals: Values | null;
+  query: string;
+  truncated: boolean;
+  details: Row[];
+  more_details: boolean;
+}
+export interface Comparison {
+  label: string;
+  first: string;
+  last: string;
+  difference: string;
+  growth: string | null;
+  contribution: string | null;
+}
+export interface Finding {
+  operation: string;
+  observation: string;
+  field: Field;
+  labels: string[];
+  unit: string;
+  value: string | null;
+  rows: Comparison[];
+}
+export type ChartBlock = {
+  kind: "line" | "bar" | "pie";
+  field: Field | "both";
+  dataset: string;
+};
+export type Block =
+  | ChartBlock
+  | { kind: "table"; dataset: string }
+  | { kind: "metric"; dataset: string }
+  | { kind: "section"; dataset: string; finding: Finding; advice: string };
 export interface Report {
   revision: string;
   stale: boolean;

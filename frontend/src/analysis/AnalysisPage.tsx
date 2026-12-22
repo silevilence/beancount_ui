@@ -4,6 +4,7 @@ import { Icon } from "./shared";
 import { PreviewDialog, Records, SettingsDialog } from "./Privacy";
 import { guardName, interval, modeName, type Step } from "./types";
 import { useAnalysis } from "./useAnalysis";
+import { ReportPaper, summary } from "./ReportPaper";
 import "./analysis.css";
 
 const prompts = [
@@ -202,6 +203,9 @@ export default function AnalysisPage({
                       busy={running}
                       finished={finished}
                     />
+                    {finished && report && (
+                      <p>{summary(report.turns.at(-1)!)}</p>
+                    )}
                     {finished && (
                       <button
                         className="ar-quiet ar-link"
@@ -331,15 +335,7 @@ export default function AnalysisPage({
             </aside>
             <div className="ar-paper" tabIndex={0} aria-label="分析报告">
               {report ? (
-                <div>
-                  <h2>分析报告</h2>
-                  <p>{report.turns[0].question}</p>
-                  {revision && report.revision !== revision && (
-                    <Notice tone="warn">
-                      账本已更新，此报告仍使用生成时的数据。
-                    </Notice>
-                  )}
-                </div>
+                <ReportPaper report={report} revision={revision} />
               ) : (
                 <div className="ar-empty">
                   <div className="ar-illustration">
