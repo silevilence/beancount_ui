@@ -91,10 +91,15 @@ def query_context(ledger: Ledger):
 
 def advanced_query(ledger: Ledger, request: QueryInput):
     snapshot, status = query_snapshot(ledger)
+    return {**status, **run_isolated(snapshot.entries, snapshot.options, request.query)}
+
+
+def run_isolated(entries, options, query):
+    """Run against the supplied view only, with the same limits for every caller."""
     try:
         process = subprocess.run(
             [sys.executable, "-m", "beancount_ui.advanced_query"],
-            input=pickle.dumps((snapshot.entries, snapshot.options, request.query)),
+            input=pickle.dumps((entries, options, query)),
             capture_output=True,
             timeout=10,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
@@ -106,7 +111,7 @@ def advanced_query(ledger: Ledger, request: QueryInput):
     result = json.loads(process.stdout)
     if "error" in result:
         raise ValueError(f"查询失败：{result['error']}")
-    return {**status, **result}
+    return result
 
 
 if __name__ == "__main__":
