@@ -48,8 +48,8 @@ function ok(value: unknown) {
 const click = (name: string) =>
   fireEvent.click(screen.getByRole("button", { name }));
 const field = () => screen.getByRole("textbox", { name: "分析问题" });
-async function ask() {
-  fireEvent.change(field(), { target: { value: "查餐饮 9999 元" } });
+async function ask(value = "查餐饮 9999 元") {
+  fireEvent.change(field(), { target: { value } });
   click("发送问题");
   return within(await screen.findByRole("dialog", { name: "发送预览" }));
 }
@@ -221,9 +221,7 @@ it("每次追问都预览，权限不足或失败保留原报告，成功后追�
     ["比较变化", "模型连接失败"],
     ["按月对比", "追问 1 · 按月对比"],
   ]) {
-    fireEvent.change(field(), { target: { value: q } });
-    click("发送问题");
-    await screen.findByText("确认发送");
+    await ask(q);
     click("确认发送");
     await screen.findByText(label);
     expect(screen.getByText("近半年收支分析")).toBeVisible();
@@ -382,7 +380,8 @@ it("多步分析失败后展示部分结果，重试成功才可保存，保存�
   click("试试支出分析");
   expect(field()).toHaveValue("哪些支出增长最快？有没有异常消费？");
   click("发送问题");
-  await screen.findByText(/账本校验失败/);
+  const dialog = await screen.findByRole("dialog", { name: "发送预览" });
+  expect(within(dialog).getByText(/账本校验失败/)).toBeVisible();
   click("调整设置");
   click("深度分析");
   click("应用设置");
@@ -393,7 +392,7 @@ it("多步分析失败后展示部分结果，重试成功才可保存，保存�
   expect(screen.getByText(/绘制图表 · 已拒绝/)).toBeVisible();
   expect(screen.queryByText("保存报告")).toBeNull();
   click("重试");
-  await screen.findByText("确认发送");
+  await screen.findByRole("dialog", { name: "发送预览" });
   click("确认发送");
   await screen.findByText("保存报告");
   click("查看报告");
