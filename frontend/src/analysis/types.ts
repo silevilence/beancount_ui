@@ -128,11 +128,20 @@ export type Block =
   | { kind: "metric"; dataset: string }
   | { kind: "section"; dataset: string; finding: Finding; advice: string };
 export interface Report {
+  generated_at?: string;
   revision: string;
   stale: boolean;
   today: string;
   scope: Scope;
   turns: ReportTurn[];
+}
+export interface Saved {
+  id: string;
+  title: string;
+  saved_at: string;
+}
+export interface Archive extends Saved {
+  report: Report;
 }
 export interface Result {
   ticket: string;

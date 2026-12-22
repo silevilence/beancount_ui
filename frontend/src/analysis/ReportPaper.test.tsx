@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
-import { ReportPaper } from "./ReportPaper";
+import { ReportPaper, summary } from "./ReportPaper";
+import { Chart, Metrics } from "./Charts";
 import type { Report, Source } from "./types";
 
 const totals = { income: "1500.123", expenses: "600.10", net: "900.023" };
@@ -152,4 +153,118 @@ it("负数绘制条形图，增量表标出无法计算的增幅和计算口径"
   expect(screen.getByRole("dialog")).toHaveTextContent("末月减去首月");
   expect(screen.getByRole("dialog")).toHaveTextContent("SELECT date");
   expect(screen.getByRole("dialog")).toHaveTextContent("仅前 100 条");
+});
+
+it("跨年外币趋势能查看零值和大金额，单一类别的图例可用键盘", () => {
+  const rows = [
+    { label: "2025-12", income: "100000", net: "100000", expenses: "0" },
+    { label: "2026-01", income: "120000", net: "120000", expenses: "0" },
+  ];
+  const data = {
+    ...source,
+    rows,
+    totals: { income: "220000", net: "220000", expenses: "0" },
+  };
+  const only = { ...data, rows: [{ ...rows[0], label: "" }], totals: rows[0] };
+  render(
+    <>
+      <Metrics data={data} currency="JPY" />
+      <Metrics data={{ ...data, totals: null }} currency="JPY" />
+      <Metrics data={only} currency="JPY" />
+      <Chart
+        data={data}
+        block={{ kind: "line", field: "income", dataset: "a" }}
+        unit="JPY"
+      />
+      <Chart
+        data={data}
+        block={{ kind: "line", field: "expenses", dataset: "a" }}
+        unit="JPY"
+      />
+      <Chart
+        data={only}
+        block={{ kind: "pie", field: "income", dataset: "b" }}
+        unit="JPY"
+      />
+      <Chart
+        data={only}
+        block={{ kind: "bar", field: "expenses", dataset: "b" }}
+        unit="JPY"
+      />
+    </>,
+  );
+  expect(screen.getAllByText("220,000.00 JPY").length).toBeGreaterThan(0);
+  const point = screen.getByRole("button", { name: /2026-01.*120,000/ });
+  fireEvent.pointerOver(point, { pointerType: "mouse" });
+  fireEvent.click(point);
+  expect(point).toHaveAttribute("aria-pressed", "true");
+  const slice = screen.getByRole("button", { name: /未填写.*100.0%/ });
+  fireEvent.pointerOver(slice, { pointerType: "mouse" });
+  fireEvent.focus(slice);
+  expect(slice).toHaveAttribute("aria-pressed", "true");
+  expect(screen.getAllByText("2025-12")).toHaveLength(2);
+});
+it("查询表标记截断，隐藏的摘要列不显示，百分比和负贡献可追溯", () => {
+  const finding = {
+    operation: "growth",
+    field: "expenses" as const,
+    unit: "%",
+    value: "-20.00",
+    observation: "下降",
+    labels: [""],
+    rows: [
+      {
+        label: "",
+        first: "10",
+        last: "8",
+        difference: "-2",
+        growth: "-20",
+        contribution: null,
+      },
+    ],
+  };
+  const turn: Report["turns"][number] = {
+    ...report.turns[0],
+    sources: {
+      t: {
+        ...source,
+        rows: [
+          {
+            label: "2026-09-02",
+            merchant: "",
+            account: "Expenses:Food",
+            net: "-1",
+            income: "0",
+            expenses: "1",
+          },
+        ],
+        spec: { ...source.spec, group: "transactions" },
+        truncated: true,
+        totals: null,
+        details: [],
+      },
+      e: { ...source, rows: [], totals: null },
+      a: { ...source, spec: { ...source.spec, account: "Expenses" } },
+    },
+    blocks: [
+      { kind: "table", dataset: "t" },
+      { kind: "table", dataset: "e" },
+      { kind: "line", dataset: "a", field: "expenses" },
+      { kind: "section", dataset: "a", finding, advice: "" },
+    ],
+  };
+  expect(summary(turn)).toContain("-20.00%");
+  expect(summary({ ...turn, blocks: [] })).toContain("核对");
+  render(<ReportPaper report={{ ...report, turns: [turn] }} revision="" />);
+  expect(screen.getByText(/仅前 1000 行/)).toBeVisible();
+  expect(screen.queryByText("摘要")).toBeNull();
+  expect(screen.getByText("所选范围没有匹配的收支。")).toBeVisible();
+  const section = within(screen.getByRole("region", { name: "支出首末增幅" }));
+  fireEvent.click(section.getByLabelText("数据来源"));
+  expect(screen.getByRole("dialog")).toHaveTextContent("按原币种计算");
+  fireEvent(
+    screen.getByRole("dialog"),
+    new Event("cancel", { bubbles: false }),
+  );
+  expect(screen.queryByRole("dialog")).toBeNull();
 });

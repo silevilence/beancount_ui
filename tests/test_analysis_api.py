@@ -401,3 +401,73 @@ def test_no_cross_session_references_even_with_identical_scope(client, monkeypat
     assert invalid["phase"] == "error" and not invalid["report"]
     assert not invalid["steps"][0]["ok"]
     assert stolen not in str(calls[1])
+
+
+def test_save_reopen_delete_isolated_from_model_and_ledger(client, ledger, monkeypatch, tmp_path):
+    from beancount_ui.access import Access
+    from beancount_ui.config import Settings
+
+    def model(body, n):
+        return reply(("get_statistics", {"group": "month"}), ("finish_report", {}))
+
+    data, preview, calls = setup_run(client, monkeypatch, model)
+    form = {"ticket": preview["ticket"], "title": "  秋季日常开销  "}
+    assert client.post(BASE + "/save", json=form).status_code == 409
+    ready = run(client, preview)
+    assert client.post(BASE + "/save", json=form | {"title": " "}).status_code == 422
+    assert client.post(BASE + "/save", json=form | {"report": ready}).status_code == 422
+    result = client.post(BASE + "/save", json=form)
+    assert result.is_success, result.text
+    info = result.json()
+    assert info["title"] == "秋季日常开销"
+    assert info["saved_at"] and "report" not in info
+    client.post(BASE + "/cancel", json={"ticket": form["ticket"]})
+    assert client.post(BASE + "/save", json=form).status_code == 409
+    client.post("/api/ai/config", json={**MODEL, "api_key": "", "clear_key": True})
+    path = ledger.settings.ledger_dir / "txs/2026/08.bean"
+    path.write_text(path.read_text(encoding="utf-8").replace("25.50", "22.20"), encoding="utf-8")
+    url = BASE + "/history/" + info["id"]
+    other = TestClient(create_app(Settings(tmp_path / "another", ledger.settings.state_dir)))
+    assert other.get(BASE + "/history").json() == []
+    assert other.get(url).status_code == other.delete(url).status_code == 404
+    private = TestClient(create_app(ledger.settings, Access("private", "x" * 32, ("*",))))
+    assert private.get(url).status_code == 401
+    assert private.delete(url).status_code == 401
+    assert client.get(url, headers={"Authorization": "Bearer bcm_mock"}).status_code == 401
+    restarted = TestClient(create_app(ledger.settings))
+    assert restarted.get(BASE + "/history").json() == [info]
+    stored = restarted.get(url).json()
+    assert stored["report"] == ready["report"]
+    assert stored["report"]["generated_at"]
+    assert "25.50" in str(stored) and "22.20" not in str(stored)
+    options = restarted.get(BASE + "/options").json()
+    assert not options["model"]["configured"]
+    assert options["revision"] != stored["report"]["revision"]
+    filename = "analysis-reports.sqlite3"
+    raw = (ledger.settings.state_dir / filename).read_bytes()
+    for term in (
+        form["ticket"],
+        data["version"],
+        MODEL["api_key"],
+        MODEL["base_url"],
+        "messages",
+        "{{m_",
+        "tool_calls",
+    ):
+        assert term.encode() not in raw
+    assert not list(ledger.settings.ledger_dir.rglob(filename))
+    assert restarted.delete(url).is_success
+    assert restarted.get(BASE + "/history").json() == []
+    assert restarted.get(url).status_code == 404
+    assert len(calls) == 1
+
+
+def test_invalid_history_does_not_leak_server_paths(client, ledger):
+    assert client.get(BASE + "/history").json() == []
+    assert client.get(BASE + "/history/not-an-id").status_code == 422
+    file = ledger.settings.state_dir / "analysis-reports.sqlite3"
+    file.parent.mkdir(exist_ok=True)
+    file.write_bytes(b"not a sqlite file")
+    response = client.get(BASE + "/history")
+    assert response.status_code == 409
+    assert str(file) not in response.text and "报告" in response.text

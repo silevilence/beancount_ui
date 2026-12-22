@@ -1,4 +1,5 @@
 import {
+  act,
   fireEvent,
   render,
   screen,
@@ -233,4 +234,239 @@ it("每次追问都预览，权限不足或失败保留原报告，成功后追�
   expect(screen.getByRole("log")).toHaveTextContent("查餐饮 9999 元");
   click("模型可见记录");
   expect(screen.getByRole("dialog")).toHaveTextContent("第 4 轮");
+});
+
+it("仅按会话保存报告，重看和删除不调用模型，重新分析必须重新预览", async () => {
+  const info = {
+    title: "我的报告",
+    id: "r1",
+    saved_at: "2026-12-23T03:30:00Z",
+  };
+  let saved = false;
+  const calls = mount((path, data) => {
+    if (path === "save") {
+      expect(data).toEqual({ ticket: preview.ticket, title: info.title });
+      saved = true;
+      return ok(info);
+    }
+    if (path === "history") return ok(saved ? [info] : []);
+    if (path === "r1")
+      return ok({ ...info, report: { ...savedReport, revision: "older" } });
+    if (path === "step")
+      return ok({
+        ...preview,
+        sequence: 1,
+        phase: "ready",
+        report: savedReport,
+        steps: [],
+      });
+    return ok(preview);
+  });
+  await screen.findByText("金额保护已开启");
+  click("历史报告");
+  await screen.findByText("还没有保存的报告");
+  click("关闭");
+  await ask();
+  click("确认发送");
+  await screen.findByText("收支分析报告");
+  click("保存报告");
+  expect(screen.getByRole("dialog")).toHaveTextContent("真实金额");
+  const name = screen.getByLabelText("报告名称");
+  fireEvent.change(name, { target: { value: " " } });
+  expect(screen.getByText("保存到历史")).toBeDisabled();
+  fireEvent.change(name, { target: { value: info.title } });
+  click("保存到历史");
+  await screen.findByText("已保存");
+  click("历史报告");
+  await screen.findByText(info.title);
+  fireEvent.click(screen.getByText(info.title));
+  expect(await screen.findByText(/账本已更新/)).toBeVisible();
+  expect(screen.queryByRole("textbox", { name: "分析问题" })).toBeNull();
+  expect(screen.queryByText("模型可见记录")).toBeNull();
+  click("重新分析");
+  await screen.findByRole("dialog", { name: "发送预览" });
+  const body = JSON.parse(String(calls.mock.calls.at(-1)?.[1]?.body));
+  expect(body).toMatchObject({
+    scope: { mode: "summary", protect: true },
+    question: savedReport.turns[0].question,
+  });
+  expect(body.parent).toBeUndefined();
+  expect(JSON.stringify(body)).not.toContain("older");
+  click("关闭");
+  click("历史报告");
+  await screen.findByText(info.title);
+  click("删除我的报告");
+  click("取消");
+  click("删除我的报告");
+  click("确认删除");
+  await screen.findByText("还没有保存的报告");
+  expect(calls.mock.calls.at(-1)?.[1]?.method).toBe("DELETE");
+  expect(
+    calls.mock.calls.filter(([url]) => url.endsWith("/step")),
+  ).toHaveLength(1);
+});
+
+it("未配置模型仍能查看保存版，打开失败可重试，删除当前报告回到分析页", async () => {
+  const info = {
+    id: "one",
+    title: "支出变化",
+    saved_at: "2026-12-23T04:00:00Z",
+  };
+  let failed = false;
+  const fetcher = vi.fn(async (url: string, init?: RequestInit) => {
+    if (url.endsWith("options"))
+      return ok({ ...options, model: { ...options.model, configured: false } });
+    if (url.endsWith("history")) return ok([info]);
+    if (url.endsWith("/one")) {
+      if (!failed) {
+        failed = true;
+        throw new Error("暂时无法读取");
+      }
+      return init?.method === "DELETE"
+        ? ok({ ok: true })
+        : ok({
+            ...info,
+            report: { ...savedReport, generated_at: info.saved_at },
+          });
+    }
+    throw new Error("unexpected " + url);
+  });
+  vi.stubGlobal("fetch", fetcher);
+  render(<AnalysisPage revision="rev" />);
+  await screen.findByText(/请先配置/);
+  click("历史报告");
+  fireEvent.click(await screen.findByText("支出变化"));
+  await screen.findByText("暂时无法读取");
+  fireEvent.click(screen.getByText("支出变化"));
+  await screen.findByText(/只读历史/);
+  click("返回分析");
+  click("历史报告");
+  fireEvent.click(await screen.findByText("支出变化"));
+  await screen.findByText("重新分析");
+  click("历史报告");
+  await screen.findByRole("button", { name: "删除支出变化" });
+  click("删除支出变化");
+  click("确认删除");
+  await screen.findByText("还没有保存的报告");
+  click("关闭");
+  expect(screen.getByText(/请先配置/)).toBeVisible();
+  expect(
+    fetcher.mock.calls.some(
+      ([url]) => url.includes("preview") || url.includes("step"),
+    ),
+  ).toBe(false);
+});
+
+it("多步分析失败后展示部分结果，重试成功才可保存，保存失败可重试", async () => {
+  let rounds = 0;
+  const calls = mount((path, data) => {
+    if (path === "save") throw new Error("状态目录只读");
+    if (path === "preview") return ok({ ...preview, stale: true });
+    if (path === "cancel") return ok({});
+    rounds++;
+    const steps = [{ label: "绘制图表", ok: false }];
+    return ok({
+      ...preview,
+      ...data,
+      sequence: data.sequence + 1,
+      steps,
+      phase: rounds === 1 ? "running" : rounds === 2 ? "error" : "ready",
+      report: { ...savedReport, scope: { ...savedReport.scope, mode: "deep" } },
+    });
+  });
+  await screen.findByText("金额保护已开启");
+  click("试试支出分析");
+  expect(field()).toHaveValue("哪些支出增长最快？有没有异常消费？");
+  click("发送问题");
+  await screen.findByText(/账本校验失败/);
+  click("调整设置");
+  click("深度分析");
+  click("应用设置");
+  await ask();
+  expect(screen.getByRole("dialog")).toHaveTextContent("街角食堂");
+  click("确认发送");
+  await screen.findByText(/分析未完成/);
+  expect(screen.getByText(/绘制图表 · 已拒绝/)).toBeVisible();
+  expect(screen.queryByText("保存报告")).toBeNull();
+  click("重试");
+  await screen.findByText("确认发送");
+  click("确认发送");
+  await screen.findByText("保存报告");
+  click("查看报告");
+  click("保存报告");
+  const name = screen.getByLabelText("报告名称");
+  fireEvent.keyDown(name, { key: "Enter" });
+  await screen.findByText("状态目录只读");
+  expect(screen.getByRole("dialog")).toHaveTextContent("来源流水");
+  click("关闭");
+  click("餐饮增长主要来自哪些商家？");
+  expect(field()).toHaveValue("餐饮增长主要来自哪些商家？");
+  click("分析设置");
+  click("应用设置");
+  click("分析设置");
+  click("汇总分析");
+  fireEvent.change(screen.getByLabelText("结束日期"), {
+    target: { value: "2026-12-01" },
+  });
+  expect(screen.getByText(/结束当前会话/)).toBeVisible();
+  click("开始新分析");
+  expect(screen.queryByText("收支分析报告")).toBeNull();
+  expect(calls.mock.calls.at(-1)?.[0]).toMatch(/cancel$/);
+});
+it("加载失败可重试，旧快照和缺少模型给出操作入口", async () => {
+  let n = 0;
+  const configure = vi.fn();
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => {
+      if (n++ === 0) throw new Error("账本不可用");
+      return ok({
+        ...options,
+        model: { ...options.model, configured: false },
+        stale: true,
+      });
+    }),
+  );
+  render(<AnalysisPage revision="" onModel={configure} />);
+  await screen.findByText("账本不可用");
+  click("重试");
+  await screen.findByText(/使用上次有效快照/);
+  click("配置查询模型");
+  expect(configure).toHaveBeenCalledOnce();
+  expect(field()).toBeDisabled();
+});
+it("拒绝错序响应，超时后停止，超时步骤不会覆盖当前记录", async () => {
+  const pending = Promise.withResolvers<unknown>();
+  let n = 0;
+  const calls = mount((path) => {
+    if (path !== "step") return ok(preview);
+    if (n++ === 0)
+      return ok({
+        ...preview,
+        sequence: 7,
+        phase: "ready",
+        report: savedReport,
+      });
+    return pending.promise;
+  });
+  await screen.findByText("金额保护已开启");
+  await ask();
+  click("确认发送");
+  await screen.findByText("分析步骤不匹配，请重试");
+  await ask();
+  vi.useFakeTimers();
+  try {
+    click("确认发送");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(180001);
+    });
+    expect(screen.getByText(/已超过 3 分钟/)).toBeVisible();
+    expect(calls.mock.calls.at(-1)?.[0]).toMatch(/cancel$/);
+    pending.resolve(
+      ok({ ...preview, sequence: 1, phase: "ready", report: savedReport }),
+    );
+  } finally {
+    vi.useRealTimers();
+  }
+  expect(screen.queryByText("收支分析报告")).toBeNull();
 });

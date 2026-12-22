@@ -2,6 +2,7 @@
 
 import json
 import secrets
+from datetime import UTC, datetime
 from threading import Event, Lock
 from time import monotonic
 
@@ -175,6 +176,7 @@ class Session:
                 self.tools.prior,
             )
             report = {
+                "generated_at": datetime.now(UTC).isoformat(),
                 "revision": book.revision,
                 "stale": book.stale,
                 "scope": book.scope.model_dump(mode="json"),

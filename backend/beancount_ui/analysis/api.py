@@ -1,6 +1,7 @@
 """Web-only analysis tickets. MCP authorization never grants access to these routes."""
 
 from threading import Lock, Timer
+from uuid import UUID
 
 from fastapi import APIRouter
 from pydantic import Field
@@ -10,6 +11,7 @@ from ..ai_query import ModelService
 from ..ledger import LedgerError
 from ..record_template import current_day
 from ..statistics import account_kind
+from .history import History
 from .queries import Book
 from .session import Analyze, Session
 from .tools import Empty
@@ -23,6 +25,10 @@ class Ticket(Empty):
 
 class Step(Ticket):
     sequence: int = Field(ge=0, strict=True)
+
+
+class Save(Ticket):
+    title: str = Field(min_length=1, max_length=80)
 
 
 class Sessions:
@@ -110,6 +116,35 @@ def analysis_router(get_ledger):
     @router.post("/cancel")
     def cancel(request: Ticket):
         sessions.drop(request.ticket)
+        return {"ok": True}
+
+    @router.post("/save")
+    def save(request: Save):
+        session = sessions.get(request.ticket)
+        if not session.lock.acquire(blocking=False):
+            raise LedgerError("请等待当前分析完成")
+        try:
+            if (
+                session.cancelled.is_set()
+                or not session.report
+                or session.phase not in {"ready", "clarification"}
+            ):
+                raise LedgerError("仅能保存已生成的报告")
+            return History(get_ledger().settings).save(request.title, session.report)
+        finally:
+            session.lock.release()
+
+    @router.get("/history")
+    def history():
+        return History(get_ledger().settings).list()
+
+    @router.get("/history/{key}")
+    def read_report(key: UUID):
+        return History(get_ledger().settings).read(key.hex)
+
+    @router.delete("/history/{key}")
+    def delete_report(key: UUID):
+        History(get_ledger().settings).delete(key.hex)
         return {"ok": True}
 
     return router

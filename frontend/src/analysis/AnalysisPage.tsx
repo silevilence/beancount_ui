@@ -2,7 +2,14 @@ import { Fragment, useEffect, useRef, useState } from "react";
 import { Notice, Segmented } from "../ui";
 import { Icon } from "./shared";
 import { PreviewDialog, Records, SettingsDialog } from "./Privacy";
-import { guardName, interval, modeName, type Step } from "./types";
+import {
+  guardName,
+  interval,
+  modeName,
+  type Step,
+  type Archive,
+} from "./types";
+import { ArchiveView, SaveDialog, HistoryDialog } from "./History";
 import { useAnalysis } from "./useAnalysis";
 import { ReportPaper, summary } from "./ReportPaper";
 import "./analysis.css";
@@ -55,7 +62,10 @@ export default function AnalysisPage({
   revision: string;
 }) {
   const [mode, setMode] = useState("chat");
-  const [dialog, setDialog] = useState<"settings" | "requests">();
+  const [dialog, setDialog] = useState<
+    "settings" | "requests" | "save" | "history"
+  >();
+  const [archive, setArchive] = useState<Archive>();
   const state = useAnalysis(() => setMode("report"));
   const {
     options,
@@ -108,7 +118,9 @@ export default function AnalysisPage({
     input.current?.focus();
   }
   function start() {
+    setArchive(undefined);
     state.reset();
+    if (!options) void state.load();
     setMode("chat");
     input.current?.focus();
   }
@@ -121,12 +133,46 @@ export default function AnalysisPage({
           AI 分析
         </h1>
         <div className="ar-spacer" />
+        <button
+          className="ar-quiet"
+          disabled={!!busy}
+          onClick={() => setDialog("history")}
+          aria-label="历史报告"
+        >
+          <Icon name="history" />
+          历史报告
+        </button>
         <button disabled={!!busy} onClick={start}>
           <Icon name="plus" />
           新分析
         </button>
       </div>
-      {!options || !scope ? (
+      {dialog === "history" && (
+        <HistoryDialog
+          close={close}
+          open={(entry) => {
+            setArchive(entry);
+            close();
+          }}
+          removed={(id) => {
+            if (archive?.id === id) setArchive(undefined);
+            state.forget(id);
+          }}
+        />
+      )}
+      {archive ? (
+        <ArchiveView
+          key={archive.id}
+          entry={archive}
+          revision={revision}
+          back={() => setArchive(undefined)}
+          again={() => {
+            setArchive(undefined);
+            setMode("chat");
+            void state.restart(archive.report.turns[0].question);
+          }}
+        />
+      ) : !options || !scope ? (
         error ? (
           <Notice
             tone="error"
@@ -371,7 +417,22 @@ export default function AnalysisPage({
                 </Notice>
               )}
               {report ? (
-                <ReportPaper report={report} revision={revision} />
+                <ReportPaper
+                  report={report}
+                  revision={revision}
+                  actions={
+                    finished && (
+                      <button
+                        disabled={!!busy || !!state.saved}
+                        className="ghost"
+                        onClick={() => setDialog("save")}
+                      >
+                        <Icon name={state.saved ? "check" : "save"} />
+                        {state.saved ? "已保存" : "保存报告"}
+                      </button>
+                    )
+                  }
+                />
               ) : (
                 <div className="ar-empty">
                   <div className="ar-illustration">
@@ -435,6 +496,9 @@ export default function AnalysisPage({
           )}
           {dialog === "requests" && (
             <Records options={options} requests={requests} close={close} />
+          )}
+          {dialog === "save" && report && (
+            <SaveDialog report={report} save={state.save} close={close} />
           )}
         </>
       )}

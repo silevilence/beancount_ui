@@ -98,6 +98,34 @@
   width: fit-content;
   min-height: 41px;
 }
+.ar-history {
+  border-bottom: 1px solid var(--stroke);
+  padding: 4px 0;
+}
+.ar-history button:first-child {
+  flex: 1;
+  min-width: 0;
+  justify-content: flex-start;
+  white-space: normal;
+  text-align: left;
+}
+.ar-history small {
+  display: block;
+}
+.ar-workspace.ar-archive {
+  display: flex;
+  justify-content: center;
+}
+.ar-archive .ar-paper {
+  width: min(1120px, 100%);
+}
+.ar-archive-head {
+  flex-wrap: wrap;
+  margin-bottom: 16px;
+}
+.ar-archive .ar-content {
+  margin-top: 24px;
+}
 .ar-head h1,
 .ar-mobile {
   display: none !important;
@@ -551,6 +579,8 @@
 }
 @container (max-width:580px) {
   .ar-head {
+    width: 100%;
+    gap: 4px;
     margin: 10px 0;
   }
   .ar-head h1 {

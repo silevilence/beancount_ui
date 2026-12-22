@@ -8,6 +8,7 @@ import {
   type Preview,
   type Payload,
   type Report,
+  type Saved,
   type Result,
   type Step,
 } from "./types";
@@ -35,6 +36,7 @@ export function useAnalysis(onDone: () => void) {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [report, setReport] = useState<Report>();
+  const [saved, setSaved] = useState<Saved>();
   const [partial, setPartial] = useState(false);
   const [sent, setSent] = useState("");
   const [clarifying, setClarifying] = useState(false);
@@ -63,6 +65,7 @@ export function useAnalysis(onDone: () => void) {
     setError("");
     setNotice("");
     setReport(undefined);
+    setSaved(undefined);
     setPartial(false);
     setSent("");
     setClarifying(false);
@@ -84,6 +87,7 @@ export function useAnalysis(onDone: () => void) {
       if (task.signal.aborted) return;
       setOptions(value);
       setScope(defaultScope(value));
+      return value;
     } catch (e) {
       if (!task.signal.aborted) setError(reasonOf(e));
     } finally {
@@ -102,7 +106,11 @@ export function useAnalysis(onDone: () => void) {
     };
   }, []);
 
-  async function prepare() {
+  async function prepareFor(
+    options: Options | undefined,
+    scope: Scope | undefined,
+    question: string,
+  ) {
     if (
       !question.trim() ||
       !options ||
@@ -143,6 +151,25 @@ export function useAnalysis(onDone: () => void) {
     }
   }
 
+  function prepare() {
+    return prepareFor(options, scope, question);
+  }
+  async function restart(initial: string) {
+    reset();
+    const text = initial.slice(0, 1000);
+    setQuestion(text);
+    const latest = await load();
+    if (latest?.model.configured && latest.currency && text === initial)
+      await prepareFor(latest, defaultScope(latest), text);
+  }
+  async function save(title: string) {
+    if (!ticket.current || partial) throw new Error("请重新分析后再保存");
+    const info = await post<Saved>(prefix + "/save", {
+      ticket: ticket.current,
+      title,
+    });
+    setSaved(info);
+  }
   function closePreview() {
     discard();
     setPreview(undefined);
@@ -194,6 +221,7 @@ export function useAnalysis(onDone: () => void) {
             setNotice(next.note);
           } else if (next.report) {
             setReport(next.report);
+            setSaved(undefined);
             setSent("");
             setPartial(false);
             onDone();
@@ -227,6 +255,12 @@ export function useAnalysis(onDone: () => void) {
     error,
     notice,
     report,
+    saved,
+    save,
+    restart,
+    forget: (id: string) => {
+      if (saved?.id === id) setSaved(undefined);
+    },
     partial,
     sent,
     clarifying,
