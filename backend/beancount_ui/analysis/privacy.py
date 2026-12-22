@@ -6,7 +6,7 @@ import string
 import unicodedata
 from dataclasses import dataclass
 
-from .queries import TIME, Book, Dataset
+from .queries import TIME, Book, Dataset, Entry, Query
 
 # Fail closed for names and ledger free text. They need not be sent to group locally.
 NAME = re.compile(r"[a-zA-Z\u3400-\u9fff :_-]{1,64}")
@@ -159,3 +159,27 @@ class Visibility:
             "sample_only": len(result.rows) > MAX_SAMPLE,
             "rows": rows,
         }
+
+
+class QueryBudget:
+    """Bound distinct drill-downs for the whole conversation, including retries."""
+
+    def __init__(self):
+        self.filters: set[tuple[str, str, str]] = set()
+        self.small_groups: set[Entry] = set()
+
+    def admit(self, book: Book, spec: Query):
+        if not book.scope.protect:
+            return
+        account = spec.account if spec.account not in {"Expenses", "Income"} else ""
+        key = account, spec.merchant, spec.month
+        if not any(key) or key in self.filters:
+            return
+        if len(self.filters) >= 8 or all(key):
+            raise ValueError("已达到本次分析的细分限制")
+        _, _, items = book.matching(spec)
+        if len(items) < 3:
+            if self.small_groups.intersection(items):
+                raise ValueError("不能重复细分相互重叠的小样本")
+            self.small_groups.update(items)
+        self.filters.add(key)
