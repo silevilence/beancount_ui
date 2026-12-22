@@ -154,6 +154,10 @@ def create_app(settings: Settings | None = None, access: Access | None = None):
     def check_model(request: ModelInput):
         return ModelService(get_ledger()).check(request)
 
+    @app.post("/api/ai/check-tools")
+    def check_tools(request: ModelInput):
+        return ModelService(get_ledger()).check_tools(request)
+
     @app.post("/api/ai/generate")
     def generate(request: Question):
         return ModelService(get_ledger()).generate(request.question, request.version)

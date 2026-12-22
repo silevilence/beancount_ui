@@ -102,3 +102,52 @@ def test_generation_failures(ledger, monkeypatch, mode):
         assert response.json()["clarification"] == "请补充日期"
     else:
         assert response.status_code == 422
+
+
+@pytest.mark.parametrize("mode", ["tools", "text", "malformed", "auth", "timeout"])
+def test_model_tool_probe_uses_only_synthetic_data(ledger, monkeypatch, mode):
+    client = TestClient(create_app(ledger.settings))
+    requests = []
+
+    def respond(request):
+        body = json.loads(request.content)
+        requests.append(body)
+        assert "街角食堂" not in request.content.decode()
+        assert "manual-only" not in request.content.decode()
+        if mode == "timeout":
+            raise httpx.ReadTimeout("manual-only")
+        if mode == "auth":
+            return httpx.Response(403)
+        if mode == "text":
+            msg = {"content": "Hello"}
+        elif len(requests) == 1:
+            tool = body["tools"][0]["function"]
+            msg = {
+                "content": None,
+                "tool_calls": [
+                    {
+                        "id": "test1",
+                        "type": "function",
+                        "function": {
+                            "name": tool["name"],
+                            "arguments": "{" if mode == "malformed" else "{}",
+                        },
+                    }
+                ],
+            }
+        else:
+            result = body["messages"][-1]
+            assert result["role"] == "tool" and result["tool_call_id"] == "test1"
+            msg = {"content": result["content"]}
+        return httpx.Response(200, json={"choices": [{"message": msg}]})
+
+    monkeypatch.setattr("beancount_ui.ai_query.transport", httpx.MockTransport(respond))
+    response = client.post("/api/ai/check-tools", json=CONFIG | {"api_key": "manual-only"})
+    assert "manual-only" not in response.text
+    if mode in {"tools", "text"}:
+        assert response.status_code == 200
+        assert response.json()["supported"] == (mode == "tools")
+        assert len(requests) == (2 if mode == "tools" else 1)
+    else:
+        assert response.status_code == 422
+    assert not client.get(URL).json()["configured"]

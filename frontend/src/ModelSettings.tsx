@@ -51,7 +51,7 @@ export default function ModelSettings({
     setKey("");
     setVisible(false);
   }
-  async function submit(mode: "init" | "save" | "check" | "clear") {
+  async function submit(mode: "init" | "save" | "check" | "tools" | "clear") {
     if (busy) return;
     if (
       mode === "clear" &&
@@ -78,7 +78,18 @@ export default function ModelSettings({
               base_url: url,
               api_key: key.trim() || undefined,
             };
-      if (mode === "check") {
+      if (mode === "tools") {
+        const { supported } = await post<{ supported: boolean }>(
+          "/ai/check-tools",
+          payload,
+        );
+        const target = url + " · " + model + " · ";
+        if (supported) setMessage(target + "支持多轮工具调用。");
+        else
+          setError(
+            target + "只收到文本回复。可使用高级查询，AI 分析需支持工具调用。",
+          );
+      } else if (mode === "check") {
         await post("/ai/check", payload);
         setMessage("连接成功，模型已响应。测试不会保存配置。");
       } else {
@@ -237,6 +248,14 @@ export default function ModelSettings({
               <button
                 type="button"
                 className="ghost"
+                disabled={!!busy || !model || !url}
+                onClick={() => submit("tools")}
+              >
+                {busy === "tools" ? "检测中…" : "测试工具调用"}
+              </button>
+              <button
+                type="button"
+                className="ghost"
                 disabled={!!busy}
                 onClick={() => {
                   load(saved);
@@ -273,9 +292,12 @@ export default function ModelSettings({
             )}
             <h3>模型能看到什么？</h3>
             <p>
-              生成时会发送问题、上海日期、相关科目名和查询语法。交易明细、账本原文和结果不会自动附上。
+              高级查询只发送问题、上海日期、相关科目名和查询语法。AI
+              分析会按你选择的权限发送工具结果，默认保护金额。
             </p>
-            <p>连接测试只发送一条简短问候。测试与生成都可能消耗模型额度。</p>
+            <p>
+              连接测试只发送一条简短问候。工具测试用虚构口令验证两轮对话，不读账本。测试与生成都可能消耗模型额度。
+            </p>
             <p className="muted">
               密钥保存在后端状态目录。请只使用可信服务，远程连接请使用 HTTPS。
             </p>

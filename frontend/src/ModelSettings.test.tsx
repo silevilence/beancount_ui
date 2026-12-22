@@ -86,3 +86,27 @@ it("配置读取失败可重试", async () => {
     "无认证的服务可留空",
   );
 });
+
+it("单独检测工具能力，模型更改后清除结果", async () => {
+  const fetcher = vi.fn(async (url: string) => ({
+    ok: true,
+    json: async () =>
+      url === "/api/ai/check-tools"
+        ? { supported: true }
+        : {
+            provider: "Ollama",
+            model: "test-model",
+            base_url: "http://localhost:11434/v1",
+            configured: true,
+          },
+  }));
+  vi.stubGlobal("fetch", fetcher);
+  render(<Settings onChanged={async () => {}} />);
+  fireEvent.click(screen.getByText("配置查询模型"));
+  fireEvent.click(await screen.findByText("测试工具调用"));
+  await screen.findByText(/test-model.*支持多轮工具调用/);
+  fireEvent.change(screen.getByLabelText("模型名称"), {
+    target: { value: "other" },
+  });
+  expect(screen.queryByText(/支持多轮工具调用/)).toBeNull();
+});

@@ -1,4 +1,4 @@
-"""Generate BQL from a minimal account context. No transaction or result leaves this module."""
+"""Shared model settings and chat transport. Quick queries only send minimal account context."""
 
 import json
 import re
@@ -79,16 +79,34 @@ def prompt(ctx, question):
     ]
 
 
-def complete(config, messages):
+class Function(BaseModel):
+    name: str = Field(min_length=1, max_length=64, pattern=r"^[a-zA-Z0-9_-]+$")
+    arguments: str = Field(max_length=8192)
+
+
+class ToolCall(BaseModel):
+    id: str = Field(min_length=1, max_length=256)
+    type: Literal["function"]
+    function: Function
+
+
+class Answer(BaseModel):
+    content: str | None = Field(default=None, max_length=16000)
+    tool_calls: list[ToolCall] | None = Field(default=None, max_length=20)
+
+
+def chat(config, messages, tools=None, timeout=60) -> Answer:
     headers = {}
     if config["key"]:
         headers["Authorization"] = "Bearer " + config["key"]
     payload = {"model": config["model"], "messages": messages, "stream": False}
+    if tools:
+        payload["tools"] = tools
     if config["provider"] == "DeepSeek":
         payload["thinking"] = {"type": "disabled"}
     try:
         with httpx.Client(
-            transport=transport, timeout=60, follow_redirects=False, trust_env=False
+            transport=transport, timeout=timeout, follow_redirects=False, trust_env=False
         ) as client:
             response = client.post(
                 config["base_url"] + "/chat/completions", json=payload, headers=headers
@@ -97,16 +115,26 @@ def complete(config, messages):
             raise ValueError("模型认证失败，请检查 API Key 和模型权限")
         if not response.is_success:
             raise ValueError(f"模型请求失败（HTTP {response.status_code}），请检查地址、模型或额度")
-        text = response.json()["choices"][0]["message"]["content"]
-        if not isinstance(text, str) or not text.strip():
+        try:
+            answer = Answer.model_validate(response.json()["choices"][0]["message"])
+        except ValueError:
+            raise KeyError from None
+        if not answer.tool_calls and not (answer.content or "").strip():
             raise KeyError
-        return text.strip()
+        return answer
     except httpx.TimeoutException:
         raise ValueError("模型请求超时，请稍后重试") from None
     except httpx.HTTPError:
         raise ValueError("无法连接模型服务，请检查接口地址和网络") from None
     except (KeyError, IndexError, TypeError, json.JSONDecodeError):
         raise ValueError("模型未返回有效内容，请检查兼容接口和模型名称") from None
+
+
+def complete(config, messages):
+    text = chat(config, messages).content
+    if not text:
+        raise ValueError("模型未返回有效文本")
+    return text.strip()
 
 
 class ModelService:
@@ -167,6 +195,47 @@ class ModelService:
         config = self.resolve(request)
         complete(config, [{"role": "user", "content": "Reply only OK"}])
         return {"ok": True}
+
+    def check_tools(self, request: ModelInput):
+        config = self.resolve(request)
+        tools = [
+            {
+                "type": "function",
+                "function": {
+                    "name": "read_sample",
+                    "description": "读取虚构的测试口令，不需要参数",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {},
+                        "additionalProperties": False,
+                    },
+                },
+            }
+        ]
+        messages = [
+            {"role": "user", "content": "请调用 read_sample 一次，然后只回复工具返回的口令。"}
+        ]
+        answer = chat(config, messages, tools)
+        if not answer.tool_calls:
+            return {"supported": False}
+        call = answer.tool_calls[0]
+        try:
+            valid = json.loads(call.function.arguments) == {}
+        except ValueError:
+            valid = False
+        if len(answer.tool_calls) != 1 or call.function.name != "read_sample" or not valid:
+            raise ValueError("模型返回的工具请求格式不正确")
+        sample = secrets.token_hex(5)
+        messages.extend(
+            [
+                {"role": "assistant", "content": None, "tool_calls": [call.model_dump()]},
+                {"role": "tool", "tool_call_id": call.id, "content": sample},
+            ]
+        )
+        reply = chat(config, messages, tools)
+        if reply.tool_calls or sample not in (reply.content or ""):
+            raise ValueError("模型未正确使用工具返回的内容")
+        return {"supported": True}
 
     def generate(self, question, version=None):
         config = self.read()
