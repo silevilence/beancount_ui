@@ -235,7 +235,7 @@ def test_report_uses_local_numbers_and_rejects_invented_text(client, monkeypatch
         if n == 3:
             result = json.loads(body["messages"][-1]["content"])
             return reply(
-                ("add_section", {"finding": result["id"], "advice": "建议核对餐饮明细。"}),
+                ("add_section", {"finding": result["id"], "advice": "核对餐饮"}),
                 ("add_section", {"finding": result["id"], "advice": "建议花 9999.99 元"}),
                 ("add_chart", {"dataset": "foreign", "chart": "line"}),
                 ("finish_report", {}),
@@ -471,3 +471,33 @@ def test_invalid_history_does_not_leak_server_paths(client, ledger):
     response = client.get(BASE + "/history")
     assert response.status_code == 409
     assert str(file) not in response.text and "报告" in response.text
+
+
+def test_model_cannot_invent_facts_as_advice(client, monkeypatch):
+    def model(body, n):
+        if n == 1:
+            return reply(("get_statistics", {"group": "month"}))
+        key = json.loads(body["messages"][-1]["content"])["id"]
+        if n == 2:
+            return reply(("calculate", {"dataset": key, "operation": "trend"}))
+        return reply(
+            ("add_section", {"finding": key, "advice": "建议检查餐饮开支，支出已翻倍"}),
+            ("add_section", {"finding": key}),
+            ("finish_report", {}),
+        )
+
+    _, preview, calls = setup_run(client, monkeypatch, model)
+    state = run(client, preview)
+    assert state["phase"] == "ready"
+    assert "翻倍" not in str(state["report"])
+    assert not state["steps"][-3]["ok"] and state["steps"][-2]["ok"]
+
+
+def test_blocked_before_sending_is_not_in_request_records(client, monkeypatch):
+    _, preview, calls = setup_run(
+        client, monkeypatch, lambda body, n: reply(("get_statistics", {"group": "month"}))
+    )
+    monkeypatch.setattr("beancount_ui.analysis.session.MAX_CONTEXT", 8)
+    state = run(client, preview)
+    assert not calls and state["phase"] == "error"
+    assert "过长" in state["note"] and state["request"] is None

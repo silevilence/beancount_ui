@@ -91,7 +91,7 @@ def definitions(book: Book):
         tool(
             "add_section",
             "用 calculate 返回的 id 作为 finding，自动写入有依据的结论。"
-            "可选 advice 是以建议开头的中文建议，勿写数字、金额或引入其他事实。",
+            "可从 advice 枚举中选择合适的行动建议。不能填写自由文本。",
             Section,
         ),
         tool("finish_report", "报告完成时调用，结束本轮"),

@@ -102,11 +102,11 @@ def demo_model(body, _):
         ("add_chart", {"dataset": accounts, "chart": "pie"}),
         (
             "add_section",
-            {"finding": tools[2]["id"], "advice": "建议按月核对餐饮账单，设置预算提醒。"},
+            {"finding": tools[2]["id"], "advice": "餐饮预算"},
         ),
         (
             "add_section",
-            {"finding": tools[3]["id"], "advice": "建议核对异常月份的购物与退货记录。"},
+            {"finding": tools[3]["id"], "advice": "核对购物"},
         ),
         ("finish_report", {}),
     )

@@ -149,7 +149,7 @@ export interface Result {
   limit: number;
   steps: Step[];
   note: string;
-  request: Payload;
+  request: Payload | null;
   phase: "running" | "clarification" | "error" | "ready";
   report: Report | null;
 }

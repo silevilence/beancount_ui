@@ -176,7 +176,7 @@ class Book:
             )
             for i, e in enumerate(self.entries)
         ]
-        result = run_isolated(entries, OPTIONS_DEFAULTS, query)
+        result = run_isolated(entries, OPTIONS_DEFAULTS, query, report=True)
         rows = [
             Entry(
                 date.fromisoformat(day), account, merchant or "", note or "", Decimal(value)

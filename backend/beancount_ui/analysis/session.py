@@ -145,7 +145,9 @@ class Session:
             self.phase = "running"
             try:
                 if len(encode(payload)) > MAX_CONTEXT:
-                    raise ValueError("分析内容过长，请缩短范围")
+                    self.phase = "error"
+                    self.note = "分析内容过长，本次未发送，请缩短范围"
+                    return self.response(None)
                 remaining = TIME_LIMIT - (monotonic() - self.started)
                 answer = chat(
                     config,

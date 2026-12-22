@@ -38,7 +38,7 @@ class QueryInput(BaseModel):
     query: str = Field(min_length=1, max_length=20000)
 
 
-def execute_query(entries, options, query, limit=1000):
+def execute_query(entries, options, query, limit=1000, report=False):
     import beanquery
     from beanquery.parser import ast
 
@@ -48,6 +48,17 @@ def execute_query(entries, options, query, limit=1000):
         raise ValueError("只支持 SELECT、BALANCES 和 JOURNAL 只读查询")
     if any(isinstance(node, (ast.CreateTable, ast.Insert)) for node in statement.walk()):
         raise ValueError("查询不能创建表或写入数据")
+    if report and (
+        not isinstance(statement, ast.Select)
+        or statement.limit is not None
+        or statement.distinct
+        or statement.group_by
+        or statement.pivot_by
+        or statement.from_clause
+        or statement.order_by
+        or any(isinstance(node, ast.Select) and node is not statement for node in statement.walk())
+    ):
+        raise ValueError("报告查询仅支持授权分录列和 WHERE 条件")
     cursor = connection.execute(statement)
     rows = cursor.fetchmany(limit + 1)
     return {
@@ -94,12 +105,12 @@ def advanced_query(ledger: Ledger, request: QueryInput):
     return {**status, **run_isolated(snapshot.entries, snapshot.options, request.query)}
 
 
-def run_isolated(entries, options, query):
+def run_isolated(entries, options, query, *, report=False):
     """Run against the supplied view only, with the same limits for every caller."""
     try:
         process = subprocess.run(
             [sys.executable, "-m", "beancount_ui.advanced_query"],
-            input=pickle.dumps((entries, options, query)),
+            input=pickle.dumps((entries, options, query, 1000, report)),
             capture_output=True,
             timeout=10,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),

@@ -206,7 +206,8 @@ export function useAnalysis(onDone: () => void) {
           throw new Error("分析步骤不匹配，请重试");
         sequence = next.sequence;
         setSteps(next.steps);
-        setRequests((prev) => [...prev, next.request]);
+        const request = next.request;
+        if (request) setRequests((prev) => [...prev, request]);
         if (next.phase === "running") continue;
         if (
           (next.phase === "ready" && next.report) ||

@@ -1,16 +1,14 @@
 """Bind report components to evidence. Only the local response contains restored values."""
 
-import re
-import unicodedata
 from dataclasses import asdict
 from decimal import Decimal
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict
 
 from ..statistics import totals
 from .calculations import Finding
-from .privacy import NUMBER, Visibility
+from .privacy import Visibility
 from .queries import TIME, Dataset
 
 
@@ -24,10 +22,25 @@ class Chart(Table):
     field: Literal["income", "expenses", "net", "both"] = "expenses"
 
 
+ADVICE = {
+    "": "",
+    "核对餐饮": "建议核对餐饮明细。",
+    "餐饮预算": "建议按月核对餐饮账单，设置预算提醒。",
+    "核对购物": "建议核对异常月份的购物与退货记录。",
+    "检查分类": "建议核对分类和入账日期，检查是否有漏记或重复记账。",
+    "检查固定开支": "建议检查固定开支，确认是否还有不常用的订阅。",
+    "对比月份": "建议逐月核对差异，把偶发的大额支出和日常开销分开看。",
+    "核对收入": "建议核对收入来源及入账时间，区分固定收入和偶发收入。",
+    "分类预算": "建议为主要支出类别设置月度预算，月底对照实际支出。",
+    "跟踪结余": "建议按月跟踪结余变化，留意固定开支占比。",
+    "核对商家": "建议查看相关商家流水，区分消费频次和单次开支的影响。",
+}
+
+
 class Section(BaseModel):
     model_config = ConfigDict(extra="forbid")
     finding: str
-    advice: str = Field(default="", max_length=160)
+    advice: Literal[*ADVICE] = ""
 
 
 def supported(chart: Chart, data: Dataset):
@@ -115,21 +128,12 @@ class Layout:
             finding = findings.get(request.finding)
             if not finding:
                 raise ValueError("结论必须引用本次计算")
-            # All factual sentences are populated locally. Model prose is limited to advice.
-            advice = request.advice.strip()
-            if advice and (
-                not advice.startswith(("建议", "可以", "可考虑"))
-                or NUMBER.search(advice)
-                or re.search(r"[<>#{}¥$%]|https?://|增长了|下降了", advice)
-                or view.question(advice)
-                != (unicodedata.normalize("NFKC", advice) if view.scope.protect else advice)
-            ):
-                raise ValueError("建议不能包含无来源的数字或页面代码")
+            # The model selects an action. Factual prose only comes from local evidence.
             block = {
                 "kind": "section",
                 "dataset": finding.dataset,
                 "finding": local_finding(view, finding),
-                "advice": advice,
+                "advice": ADVICE[request.advice],
             }
         else:
             request = (Chart if name == "add_chart" else Table).model_validate(args)

@@ -496,3 +496,24 @@ it("汇总明文授权不能沿用到明细，切换权限保留已设置的隐�
   expect(sw("隐藏摘要")).toBeChecked();
   expect(screen.getByRole("checkbox")).not.toBeChecked();
 });
+
+it("发出前拦截的步骤不计入模型可见记录", async () => {
+  mount((path) =>
+    path === "step"
+      ? ok({
+          ...preview,
+          sequence: 1,
+          phase: "error",
+          steps: [],
+          report: null,
+          note: "分析内容过长，本次未发送",
+          request: null,
+        })
+      : ok(preview),
+  );
+  await screen.findByText("金额保护已开启");
+  await ask();
+  click("确认发送");
+  await screen.findByText(/本次未发送/);
+  expect(screen.queryByText("模型可见记录")).toBeNull();
+});

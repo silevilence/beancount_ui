@@ -86,3 +86,14 @@ def test_truncated_results_are_labelled(ledger):
     detail = book.query(Query(group="transactions"))
     assert detail.truncated and len(detail.rows) == 1000
     assert book.query(Query(group="account", account="Expenses")).rows[0]["expenses"] == "1026.50"
+
+
+def test_model_cannot_limit_away_evidence_but_handwritten_queries_still_can(ledger):
+    from beancount_ui.advanced_query import QueryInput, advanced_query
+
+    book = Book(ledger, Scope(**PERIOD, mode="deep", protect=False, share_amounts=True))
+    query = "SELECT date, account, payee, narration, number, currency WHERE number != 0 LIMIT 1"
+    assert len(advanced_query(ledger, QueryInput(query=query))["rows"]) == 1
+    with pytest.raises(ValueError):
+        book.bql(query)
+    assert book.bql(query.replace("LIMIT 1", "AND narration != 'LIMIT 1'")).rows
