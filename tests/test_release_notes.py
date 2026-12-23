@@ -41,19 +41,19 @@ def test_current_release_is_nonempty():
 
 
 def test_amount_protection_notice_stays_with_the_analysis_release():
-    # Rehearse the same extractor as release.yml without assigning a real version.
     content = Path("changelog.md").read_text("utf-8")
-    draft = content.replace("## 未发布\n", "## V999.0.0\n", 1)
-    sections = draft.split("\n## ")
-    (version,) = [s.splitlines()[0] for s in sections if "### 网页 AI 分析与金额保护" in s]
-    notes = release_notes(draft, version)
+    notes = release_notes(content, "V1.0.0")
     for phrase in (
+        "### 网页 AI 分析与金额保护",
         "直接回答",
         "消费频率",
         "笔均",
         "预算模拟",
         "排除",
         "随机代号",
+        "关闭保护",
+        "日期",
+        "科目",
         "预设档位",
         "为零",
         "公开价格",
@@ -65,4 +65,4 @@ def test_amount_protection_notice_stays_with_the_analysis_release():
     ):
         assert phrase in notes
     assert "## V0.10.0" not in notes
-    assert release_notes(draft, "V0.10.0") == release_notes(content, "V0.10.0")
+    assert "随机代号" not in release_notes(content, "V0.10.0")
