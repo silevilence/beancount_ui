@@ -52,7 +52,10 @@ def purchases (s : Scope) (q : Query) (ps : Ledger) (rows : List Row)
     "，按天折算频率" ++ change (a.length * spanDays s q last) (b.length * spanDays s q first)
   let size := if includeSize then
       "，笔均支出" ++ change (a.sum * b.length) (b.sum * a.length) ++
-      "，中位数" ++ change (twiceMedian a) (twiceMedian b)
+      "，中位数" ++ change (twiceMedian a) (twiceMedian b) ++
+      "，同期净支出" ++ change ((rows.head?.map Row.expenses).getD 0)
+        ((rows.getLast?.map Row.expenses).getD 0) ++
+      (if spanDays s q first == spanDays s q last then "，首末期天数相同" else "，首末期天数不同")
     else ""
   return {text := result ++ size ++ note, labels := [first,last]}
 

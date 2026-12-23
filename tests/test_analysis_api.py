@@ -465,6 +465,8 @@ def test_protected_instructions_preserve_language_but_not_amounts(client, monkey
         "这个月即十一月，下个月是十二月。",
         "下个月 (2026-12) 再看看。",
         "如果少数几家占大头，就是大额偶发。",
+        "笔均和小额集中度都下降了。",
+        "从十个预设档位里选择即可。",
         "这家商户的合计已经在下方给出。",
     ],
 )

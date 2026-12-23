@@ -117,7 +117,7 @@ it("深度分析可隐藏商家与摘要，选择明文金额须单独确认，�
   fireEvent.click(apply);
   const dialog = await ask();
   expect(dialog.getByText(/商家代号/)).toBeVisible();
-  expect(dialog.getByText(/确认后将发送真实金额/)).toBeVisible();
+  expect(dialog.getByText(/确认后允许发送真实金额/)).toBeVisible();
   expect(dialog.queryByText(/{{m_abcdefgh}}/)).toBeNull();
   expect(
     JSON.parse(String(calls.mock.calls.at(-1)?.[1]?.body)).scope,

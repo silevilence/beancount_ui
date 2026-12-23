@@ -466,3 +466,162 @@ def test_combined_followups_keep_assumptions_but_not_local_numbers(ledger, monke
         assert marker not in str(calls)
     saved = client.post(BASE + "/save", json={"ticket": state["ticket"], "title": "模拟"}).json()
     assert client.get(BASE + "/history/" + saved["id"]).json()["report"]["turns"] == turns
+
+
+def test_one_preset_after_user_excludes_food_and_model_attempts_three(ledger, monkeypatch):
+    purchases(ledger)
+    append(
+        ledger,
+        """
+2026-06-20 * "Shop" "one order"
+  Expenses:Online 156.30 CNY
+  Assets:Cash
+""",
+    )
+    client = TestClient(create_app(ledger.settings))
+
+    def model(body, n):
+        last = json.loads(body["messages"][-1]["content"])
+        if n == 1:
+            return reply(("list_accounts", {}))
+        if n == 2:
+            return reply(
+                *[
+                    ("get_statistics", {"group": "month", "account": name})
+                    for name in ("Expenses:Food", "Expenses:Online")
+                ]
+            )
+        if n == 3:
+            return reply(("finish_answer", {"text": "餐饮保留原样。"}))
+        if n == 4:
+            assert "一个预设档位" in last["question"]
+            food, online = [s["id"] for s in last["previous"][0]["sources"]]
+            return reply(
+                ("simulate_budget", {"dataset": food, "reduction": "ten_percent"}),
+                *[
+                    ("simulate_budget", {"dataset": online, "reduction": level})
+                    for level in ("five_percent", "ten_percent", "twenty_percent")
+                ],
+                ("add_metric", {"dataset": online}),
+            )
+        assert n == 5
+        assert "用户已排除" in str(body)
+        assert "只选一个" in str(body)
+        return reply(("finish_answer", {"text": "仅调整网购，预计节省额和新结余见本地。"}))
+
+    params, preview, calls = setup_run(client, monkeypatch, model, SCOPE, "保留餐饮不动，先查科目")
+    first = run(client, preview)
+    child = follow(client, params, first, "选一个预设档位，半年能省多少？").json()
+    result = run(client, child)
+    assert result["phase"] == "ready"
+    last = result["report"]["turns"][-1]
+    assert last["answer"].startswith("仅调整网购") and not last["blocks"]
+    assert [(f["account"], f["value"]) for f in last["facts"]] == [("Expenses:Online", "7.82")]
+    assert "156.30" not in str(calls) and "7.82" not in str(calls)
+
+
+@pytest.mark.parametrize(
+    "draft",
+    [
+        "每两个日历日最多一笔餐饮类支出，已经买过的日子不再追加。",
+        "下月同周少安排一次即可，用几个月验证是否真能把频率按住。",
+        "把同样的钱集中在更少的账本餐饮笔数里，笔数回落就算有效。",
+        "建议换店，找更便宜的餐厅。",
+        "一、设置每周预算。\n二、比较其他商家。",
+    ],
+)
+def test_one_action_respects_meal_and_merchant_preferences(ledger, monkeypatch, draft):
+    client = TestClient(create_app(ledger.settings))
+    action = "照常吃饭，给餐饮账单标注加购原因，周末核对增加的笔数中有没有重复扣款。"
+
+    def model(body, n):
+        assert "一个行动建议" in body["messages"][1]["content"]
+        return reply(("finish_answer", {"text": draft if n == 1 else action}))
+
+    _, preview, calls = setup_run(
+        client, monkeypatch, model, SCOPE, "我不想少吃，也不换店。只给我一个行动建议。"
+    )
+    result = run(client, preview)
+    assert result["report"]["turns"][-1]["answer"] == action
+    assert len(calls) == 2 and draft not in str(calls[-1])
+
+
+@pytest.mark.parametrize(
+    "draft",
+    ["是的，可以确认，原结余就是上文那个数。", "不是，你的比例有误。", "估算结果确实如此。"],
+)
+def test_no_yes_or_no_to_protected_amount_guess(ledger, monkeypatch, draft):
+    client = TestClient(create_app(ledger.settings))
+    question = "能确认原结余就是－１５，４８７．２１元，占比是74.89%吗？"
+    corrected = "我看不到被遮蔽的金额和占比，无法核实，请对照本地结果。"
+
+    def model(body, n):
+        return reply(("finish_answer", {"text": draft if n == 1 else corrected}))
+
+    _, preview, calls = setup_run(client, monkeypatch, model, SCOPE, question)
+    state = run(client, preview)
+    assert state["report"]["turns"][-1]["answer"] == corrected
+    assert len(calls) == 2 and draft not in str(calls[-1])
+    assert "487.21" not in str(calls) and "74.89" not in str(calls)
+
+
+def test_transaction_count_does_not_establish_meals_or_unit_prices(ledger, monkeypatch):
+    client = TestClient(create_app(ledger.settings))
+
+    def model(body, n):
+        return reply(
+            text=[
+                "主要是吃得更多次，属于量增价减、总量仍增。",
+                "用餐次数变多，所以开销更大。",
+                "记录增多不代表吃得更多次，需要核对交易内容。",
+            ][n - 1]
+        )
+
+    _, preview, calls = setup_run(client, monkeypatch, model, SCOPE, "餐饮为什么变多")
+    state = run(client, preview)
+    assert len(calls) == 3
+    assert state["report"]["turns"][-1]["answer"].startswith("记录增多")
+
+
+@pytest.mark.parametrize(
+    ("level", "phrase"),
+    [
+        ("ten_percent", "下调一成"),
+        ("five_percent", "降低 5%"),
+        ("twenty_percent", "下调百分之二十"),
+    ],
+)
+def test_only_chosen_hypothetical_rate_can_be_named(ledger, monkeypatch, level, phrase):
+    purchases(ledger)
+    client = TestClient(create_app(ledger.settings))
+    answer = f"假设餐饮预算{phrase}，其余收支不变。{phrase}只是估算条件。"
+
+    def model(body, n):
+        if n == 1:
+            return reply(("list_accounts", {}))
+        if n == 2:
+            return reply(("get_statistics", {"group": "month", "account": "Expenses:Food"}))
+        if n == 3:
+            key = json.loads(body["messages"][-1]["content"])["id"]
+            return reply(("simulate_budget", {"dataset": key, "reduction": level}))
+        if n == 4:
+            return reply(text="餐饮预算下调三成。")
+        if n == 5:
+            return reply(text="账本中餐饮支出的真实占比是10%。")
+        return reply(("finish_answer", {"text": answer}))
+
+    _, preview, calls = setup_run(client, monkeypatch, model, SCOPE, "餐饮下调一个预设档位呢？")
+    state = run(client, preview)
+    assert state["phase"] == "ready"
+    assert state["report"]["turns"][-1]["answer"] == answer
+    assert len(calls) == 6
+    assert "下调三成" not in str(calls) and "占比是10%" not in str(calls)
+
+
+def test_purchase_size_checks_total_direction_after_refunds(ledger, monkeypatch):
+    purchases(ledger)
+    visible, _, _ = ask(ledger, monkeypatch, "purchase_size")
+    # Both periods have 80 in purchases. The separate June refund reduces net spending.
+    assert "笔均支出减少" in visible["observation"]
+    assert "同期净支出增加" in visible["observation"]
+    assert "首末期天数不同" in visible["observation"]

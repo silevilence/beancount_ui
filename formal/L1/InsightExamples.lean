@@ -15,7 +15,7 @@ def tryTool (op : Insight) (q : Query := selected) (s : Scope := deep) :=
 #guard (tryTool .purchase_frequency).map Finding.text ==
   some "首末期消费笔数增加，按天折算频率增加"
 #guard (tryTool .purchase_size).map Finding.text ==
-  some "首末期消费笔数增加，按天折算频率增加，笔均支出减少，中位数减少"
+  some "首末期消费笔数增加，按天折算频率增加，笔均支出减少，中位数减少，同期净支出持平，首末期天数相同"
 #guard (tryTool (.simulate_budget .ten false)).map Finding.slot == some .money
 #guard (tryTool (.simulate_budget .ten true)).isNone
 #guard (tryTool (.exclude_expense (some 4) none)).map Finding.text ==

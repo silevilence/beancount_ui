@@ -6,7 +6,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from .answers import AnswerIssue
+from .answers import AnswerIssue, one_preset
 from .calculations import Calculation, calculate
 from .insights import REDUCTIONS, budget_excluded, exclude_expense, purchases, simulate_budget
 from .privacy import QueryBudget, Visibility, monthly_extremes
@@ -134,7 +134,7 @@ def definitions(book: Book):
         tool(
             "purchase_size",
             "用按月、周或日分组的 dataset 比较首末期笔均支出与中位数，同时核对消费笔数和频率。"
-            "只统计正支出交易，不能推断单价。",
+            "只统计正支出交易。另给出含退款的净支出方向和时段天数是否相同。不能推断单价。",
             Table,
         ),
         tool(
@@ -156,7 +156,7 @@ def definitions(book: Book):
         tool(
             "finish_answer",
             "直接用自然语言回答问题、解释或给出建议，无需创建报告。可复用上文或先查询。"
-            "正文不填写数值或占位符，本轮计算和模拟结果会在回答下方自动显示。",
+            "正文不填写账本数值或占位符，本轮计算和模拟结果会在回答下方自动显示。",
             Answer,
         ),
         tool("finish_report", "仅在生成报告或追加图表时调用，结束本轮"),
@@ -191,7 +191,7 @@ class Tools:
         self.questions = [question]
         self.view = Visibility(book)
         self.budget = QueryBudget()
-        self.layout = Layout(self.view, question)
+        self.layout = Layout(self.view, self.view.question(question.strip()))
 
     def resume(self, previous: "Tools", context: list[dict]):
         # Keep references within the same authorization. A cancelled branch must
@@ -295,6 +295,11 @@ class Tools:
             if name == "simulate_budget":
                 if budget_excluded(data.spec.account, self.questions):
                     raise AnswerIssue("用户已排除该科目，请尊重限制，改用允许的科目或直接回答。")
+                if one_preset(self.layout.question) and any(
+                    f.operation == name and f.id not in self.layout.prior
+                    for f in self.layout.findings.values()
+                ):
+                    return Outcome({"unavailable": "本轮只选一个档位，请直接说明已选方案。"})
                 return self.record(simulate_budget(self.book, data, params.reduction))
             if params.field == "net" and (data.spec.account or data.spec.merchant):
                 if data.spec.group != "month":

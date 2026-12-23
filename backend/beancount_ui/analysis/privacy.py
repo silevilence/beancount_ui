@@ -27,7 +27,8 @@ SPELLED = re.compile(
     re.I,
 )
 COUNT = re.compile(
-    r"(?:个(?:最|具体|可|好|建议|办法|方法|方案|步骤|做法|例子|问题)|句|条|点建议|项建议)"
+    r"(?:个(?:最|具体|可|好|建议|行动建议|办法|方法|(?:预设)?(?:方案|档位)|步骤|做法|例子|问题)"
+    r"|句|条|点建议|项建议|档|份(?:带|报告|报表|分析))"
 )
 MONTH_NAMES = "一 二 三 四 五 六 七 八 九 十 十一 十二".split()
 # Match whole dates only. Never retain the tail of a decimal, currency or longer number.

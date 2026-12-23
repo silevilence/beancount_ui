@@ -7,7 +7,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict
 
 from ..statistics import totals
-from .answers import calendar_months, check_answer, check_evidence
+from .answers import AnswerIssue, calendar_months, check_answer, check_evidence
 from .calculations import Finding
 from .privacy import Visibility
 from .queries import TIME, Dataset, Query
@@ -154,11 +154,17 @@ class Layout:
         # Prose is an interpretation, never a source of monetary values. Render
         # calculated figures separately so the model cannot relabel a token.
         text = text.strip()
-        if not text or len(text) > 4000 or self.blocks:
-            raise ValueError("直接回答需要简短正文，已有图表请完成报告")
+        if not text or len(text) > 4000:
+            raise ValueError("直接回答需要简短正文")
         current = [
             f for f in self.findings.values() if f.id not in self.prior and f.value is not None
         ]
+        # A budget card already includes the complete balance. An incidental
+        # metric on that category alone must not force an incomplete report.
+        budgets = [f for f in current if f.operation == "simulate_budget"]
+        categories = {f.dataset for f in budgets}
+        if any(b["kind"] != "metric" or b["dataset"] not in categories for b in self.blocks):
+            raise AnswerIssue("已经添加报告组件，请用 finish_report 结束，不再调用 finish_answer。")
         merchant_amount = any(
             (f.group == "merchant" and (f.operation == "max" or f.top_amount is not None))
             or (f.operation == "sum" and self.datasets[f.dataset].spec.merchant)
@@ -167,7 +173,13 @@ class Layout:
         has_share = any(f.top_amount is not None for f in current)
         check_evidence(text, self.findings.values(), self.datasets, self.view, self.question)
         check_answer(
-            text, self.question, self.calendar, merchant_amount, has_share, self.view.scope.protect
+            text,
+            self.question,
+            self.calendar,
+            merchant_amount,
+            has_share,
+            self.view.scope.protect,
+            preset=budgets[0].scenario if len(budgets) == 1 else "",
         )
         self.answer = text
 

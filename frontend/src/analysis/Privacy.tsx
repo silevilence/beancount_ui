@@ -132,7 +132,7 @@ export function SettingsDialog({
       {toggle(
         "protect",
         "金额保护",
-        "发给模型的账本金额和精确比例用随机代号替代。本地仍显示真实结果。",
+        "发给模型的账本金额和计算出的精确比例用随机代号替代。本地仍显示真实结果。",
       )}
       {deep && (
         <>
@@ -147,7 +147,7 @@ export function SettingsDialog({
             checked={draft.share_amounts}
             onChange={(e) => change({ share_amounts: e.target.checked })}
           />
-          我允许向所选模型发送真实金额、精确比例和问题原文
+          我允许向所选模型发送问题中的数字、真实金额和精确比例
           {deep ? "，包括单笔收支" : ""}。
         </label>
       )}
@@ -210,7 +210,7 @@ export function PreviewDialog({
       <p>
         {scope.protect
           ? "请核对遮蔽后的问题。请勿透露或确认金额，文字和暗语可能漏过遮蔽。"
-          : "确认后将发送真实金额与精确比例。请检查问题中的敏感信息。"}
+          : "确认后允许发送真实金额与精确比例。请检查问题中的敏感信息。"}
       </p>
       <h3>后续查询示例</h3>
       <div className="ar-sample">
@@ -239,7 +239,7 @@ export function PreviewDialog({
         {duration(preview.time_limit)}，可能消耗模型额度。
       </p>
       <details>
-        <summary>查看首轮完整请求（不含密钥）</summary>
+        <summary>查看本次提问的首个请求（不含密钥）</summary>
         <pre>{JSON.stringify(preview.request, null, 2)}</pre>
       </details>
     </Dialog>

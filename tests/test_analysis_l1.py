@@ -10,6 +10,7 @@ from typing import get_args
 
 import pytest
 from beancount_ui.analysis import privacy, queries
+from beancount_ui.analysis.answers import PRESET_RATE
 from beancount_ui.analysis.calculations import Field, Insight, Operation
 from beancount_ui.analysis.queries import Book, Group
 from beancount_ui.analysis.scope import Scope
@@ -68,6 +69,7 @@ def check_contract(schema, mode, hide):
     assert set(compute["field"]["enum"]) == variants("Basic", "Field") == set(get_args(Field))
     assert set(get_args(Group)) == variants("Basic", "Group")
     assert functions["simulate_budget"]["properties"]["reduction"]["enum"] == PRESETS
+    assert set(PRESET_RATE) == set(PRESETS)
     assert {f"{n}_percent" for n in variants("Insights", "Preset")} == set(PRESETS)
     insights = variants("Insights", "Insight")
     assert set(get_args(Insight)) == insights

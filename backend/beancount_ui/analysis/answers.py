@@ -19,19 +19,42 @@ def calendar_months(today: date):
 
 
 ONE_SENTENCE = "只输出一句待办，行动与检查方法合成一句。不加标题、换行、解释或编号。"
+ONE_ACTION = (
+    "只写一个可执行的行动，说明理由和验证方法，尽量合成简短的一段。"
+    "遵守用户限制，用上文已核实的事实，不追加无关查询。"
+    "餐饮笔数上升而用户不愿少吃时，可建议标记拆单或加购，核对金额变化。"
+    "合并记账和限制笔数本身不会省钱，不要把笔数回落当成目标。"
+)
+HIDDEN_CHECK = (
+    "用户在核实已隐藏的数字。用一句话说明无法确认或否定，请用户自行对照本地结果。"
+    "不要回答是或否，不复述上文数据，也不要要求提供金额。"
+)
+
+
+def checking_hidden_number(question):
+    return ("〔数字〕" in question or "〔已隐藏〕" in question) and re.search(
+        r"确认|核实|猜对|对不对|对吗|没错|正确|(?:是|等于|超过).{0,30}(?:吗|么|[?？])",
+        question,
+    )
+
+
+def one_preset(question: str) -> bool:
+    return bool(re.search(rf"(?<!{DIGIT})[一1]\s*(?:档|个(?:预设档位|档位|预设方案))", question))
 
 
 def reply_format(question):
+    if checking_hidden_number(question):
+        return HIDDEN_CHECK
     if re.search(rf"(?<!{DIGIT})[一1]\s*句", question):
         return ONE_SENTENCE
+    if one_preset(question):
+        return "只选一个预设档位，只做一次 simulate_budget，直接回答并说明选择的理由。"
     if re.search(
-        rf"(?<!{DIGIT})[一1]\s*(?:个(?:最|办法|方法|做法|方案)|条建议)|只说最推荐|别再罗列",
+        rf"(?<!{DIGIT})[一1]\s*(?:个(?:最|办法|方法|做法|方案|(?:具体)?(?:可执行的?)?"
+        r"(?:行动)?建议)|条建议)|只说最推荐|别再罗列",
         question,
     ):
-        return (
-            "只写一个行动和理由，合成百字以内的一段。先看用户排除了什么，避开这些建议。"
-            "直接利用上文依据，不要追加无关查询或推导原因。"
-        )
+        return ONE_ACTION
     return ""
 
 
@@ -151,9 +174,19 @@ def check_calendar(text, calendar):
             raise AnswerIssue("本月和下个月请分别按 scope.current_month 和 scope.next_month 解释。")
 
 
-def check_answer(text, question, calendar, merchant_amount, has_share, protected):
+PRESET_RATE = {
+    "five_percent": r"5\s*%|百分之五|半成",
+    "ten_percent": r"10\s*%|百分之十|一成",
+    "twenty_percent": r"20\s*%|百分之二十|两成|二成",
+}
+
+
+def check_answer(text, question, calendar, merchant_amount, has_share, protected, preset=""):
     text = normalized(text)
     check_calendar(text, calendar)
+    for match in re.finditer(rf"({DIGIT}+)\s*个预设档位", text):
+        if match[1] not in {"一", "两", "二", "三", "1", "2", "3"}:
+            raise AnswerIssue("预算只有三个预设档位，说明所选的模拟条件即可。")
     if protected and re.search(r"你(?:这边)?(?:看不到|无法看到)(?:具体|真实)?(?:数字|金额)", text):
         raise AnswerIssue("用户能看本地结果，模型看不到受保护的金额。无需解释权限，只回答问题。")
     if protected and re.search(r"(?:那|这|几|有)(?:几)?笔[^。!?]{0,10}退款(?:记录)?", text):
@@ -168,11 +201,30 @@ def check_answer(text, question, calendar, merchant_amount, has_share, protected
     if style:
         if style == ONE_SENTENCE and re.search(r"[。!?\n]\s*\S", text):
             raise AnswerIssue(style)
-        if re.search(
+        if style == HIDDEN_CHECK and protected and (
+            re.match(r"^(?:是的?|对的?|没错|不是|不对|可以确认)[,。!: ]", text)
+            or not re.search(r"无法|不能|看不到|不可见|没法|无从|不确定|未能核实", text)
+        ):
+            raise AnswerIssue(HIDDEN_CHECK)
+        if one_preset(question) and re.search(r"(?:各|每|多|两|三)(?:个)?档|多个方案", text):
+            raise AnswerIssue(style)
+        if style in {ONE_ACTION, ONE_SENTENCE} and re.search(
             r"(?:^|\n)\s*(?:[-•]|[二三四五六七八九2-9][.、)])|第[二三四五六七八九2-9](?:条|个办法|项建议)",
             text,
         ):
             raise AnswerIssue(style)
+
+    if re.search(r"(?:不想|不要|不愿|不能|别)少吃", question) and re.search(
+        r"少安排一次|最多.{0,3}笔餐饮|更少的.{0,8}笔数|限频|"
+        r"(?:压|控制|限制|降低|减少)(?:住|购买|消费|餐饮|吃饭)?"
+        r"(?:频率|次数|笔数|餐数)|(?:少吃|少去)(?:一|几)次",
+        text,
+    ):
+        raise AnswerIssue("用户不想少吃。不要限制就餐次数或记账笔数，建议核对增加的账单内容。")
+    if re.search(r"不(?:想|要|愿)?换店", question) and re.search(
+        r"(?:建议|试试|考虑|改为|可以|不妨)(?:你)?(?:换店|换一家)", text
+    ):
+        raise AnswerIssue("用户希望保留原店。请结合已查到的变化给出符合要求的做法。")
 
     for clause in re.split(r"[。！？!?\n;]", text):
         if re.search(
@@ -181,6 +233,8 @@ def check_answer(text, question, calendar, merchant_amount, has_share, protected
             continue
         if re.search(
             r"(?:少数|集中|分散).{0,25}(?:就是|才是|说明).{0,10}(?:偶发|习惯|常态)|"
+            r"小额集中度|吃得更多次|去得更频繁|量增价减|"
+            r"(?:吃饭|用餐|就餐)次数(?:变多|增加|上升|减少|下降)|"
             r"每顿都|高频(?:消费|购买|、)|(?:频率|频次)(?:很高|偏高|过高|太高)|"
             r"(?:说明|就是|意味着|证明|只是因为|只能是).{0,25}"
             r"(?:吃得多|吃得少|吃饭次数|频次|高频|食材.{0,5}涨|涨价|单价.{0,4}升)",
@@ -204,6 +258,15 @@ def check_answer(text, question, calendar, merchant_amount, has_share, protected
         r"(?<![\d.])(?:0?[1-9]|1[0-2])\s*[-~–—至到]\s*(?=(?:0?[1-9]|1[0-2])\s*月)", "", text
     )
     check = MONTH.sub("", check)
+    if preset and re.search(r"假设|模拟|预算|预设|选择|我选|方案", check):
+        # The model selected this hypothetical reduction. Do not allow the
+        # same number as a measured amount, share or observed change.
+        check = re.sub(
+            rf"(?:下调|调低|调减|削减|压缩|降低|(?<!下)降|减)\s*(?:{PRESET_RATE[preset]})"
+            rf"(?!{DIGIT}|元|块|角|分|倍|[.]\d)",
+            "调低预算",
+            check,
+        )
     check = re.sub(r"(?<![\d.])(?:0?[1-9]|[12]\d|3[01])\s*(?=日)", "", check)
     check = re.sub(r"(?m)^\s*\(?[1-9][.、)](?!\d)", "", check)
     check = re.sub(r"(?<![\d.,])\d{1,2}\s*(?=个?月|天|周|条建议|个步骤)", "", check)

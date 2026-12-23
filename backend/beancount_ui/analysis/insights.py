@@ -88,11 +88,15 @@ def purchases(book: Book, data: Dataset, name: Insight) -> Finding:
                 + direction(len(a) * days[-1], len(b) * days[0])
             )
             if name == "purchase_size":
+                first, last = (Decimal(data.rows[i]["expenses"]) for i in (0, -1))
                 result.observation += (
                     "，笔均支出"
                     + direction(sum(a) * len(b), sum(b) * len(a))
                     + "，中位数"
                     + direction(median(a), median(b))
+                    + "，同期净支出"
+                    + direction(first, last)
+                    + ("，首末期天数相同" if days[0] == days[-1] else "，首末期天数不同")
                 )
         if partial:
             result.observation += "，含非完整时段"
@@ -117,10 +121,11 @@ def budget_excluded(account: str, questions: list[str]) -> bool:
             if not any(word in clause for word in names):
                 continue
             if re.search(
-                r"(?:不想|不要|不|别)(?:再)?(?:动|压缩|减少|降低|削减|调整|砍|省)|排除", clause
+                r"(?:不想|不要|不|别)(?:再)?(?:动|压缩|减少|降低|削减|调整|砍|省)|"
+                r"保留.+(?:不动|不变)|排除", clause
             ):
                 return True
-            if re.search(r"改为|改成|允许|可以|只调|只减", clause):
+            if re.search(r"改为|改成|允许|可以|只调|只下调|只减", clause):
                 return False
     return False
 
