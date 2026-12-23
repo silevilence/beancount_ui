@@ -36,6 +36,24 @@ def reply_format(question):
 
 
 def check_evidence(text, findings, datasets, view, question):
+    measures = {
+        "频率": "按天折算频率",
+        "频次": "消费笔数",
+        "笔数": "消费笔数",
+        "笔均支出": "笔均支出",
+    }
+    for match in re.finditer(
+        r"(频率|频次|笔数|笔均支出)(?:有所|明显)?(上升|增加|减少|下降|持平)", text
+    ):
+        direction = {"上升": "增加", "下降": "减少"}.get(match[2], match[2])
+        if not any(
+            f.operation in {"purchase_frequency", "purchase_size"}
+            and measures[match[1]] + direction in f.observation
+            for f in findings
+        ):
+            raise AnswerIssue(
+                "请用相同范围的 purchase_size 核对笔数、折算频率和笔均方向，或删去无依据的判断。"
+            )
     if view.scope.deep and re.search(r"(?:没有|缺少|未获).{0,8}明细权限|需要你开放授权", text):
         raise AnswerIssue("深度模式允许查询明细。请区分未查询与无权限，商家可能仅显示代号。")
     if re.search(r"(?:收入|支出|结余).{0,12}最[高低]", text):
@@ -163,7 +181,7 @@ def check_answer(text, question, calendar, merchant_amount, has_share, protected
             continue
         if re.search(
             r"(?:少数|集中|分散).{0,25}(?:就是|才是|说明).{0,10}(?:偶发|习惯|常态)|"
-            r"每顿都|高频(?:消费|购买|、)|(?:频率|频次)(?:很高|偏高|过高|太高|增加|上升)|"
+            r"每顿都|高频(?:消费|购买|、)|(?:频率|频次)(?:很高|偏高|过高|太高)|"
             r"(?:说明|就是|意味着|证明|只是因为|只能是).{0,25}"
             r"(?:吃得多|吃得少|吃饭次数|频次|高频|食材.{0,5}涨|涨价|单价.{0,4}升)",
             clause,

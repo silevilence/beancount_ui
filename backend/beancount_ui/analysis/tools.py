@@ -149,14 +149,14 @@ def definitions(book: Book):
         tool("add_table", "为指定的 dataset 添加结果表。", Table),
         tool(
             "add_section",
-            "用 calculate 返回的 id 作为 finding，自动写入有依据的结论。"
+            "用计算或模拟工具返回的 id 作为 finding，自动写入有依据的结论。"
             "可从 advice 枚举中选择合适的行动建议。不能填写自由文本。",
             Section,
         ),
         tool(
             "finish_answer",
             "直接用自然语言回答问题、解释或给出建议，无需创建报告。可复用上文或先查询。"
-            "正文不填写数值或占位符，本轮 calculate 结果会在回答下方自动显示。",
+            "正文不填写数值或占位符，本轮计算和模拟结果会在回答下方自动显示。",
             Answer,
         ),
         tool("finish_report", "仅在生成报告或追加图表时调用，结束本轮"),
@@ -214,9 +214,17 @@ class Tools:
             )
             keys.update(dict.fromkeys(f["dataset"] for f in facts))
         for key in keys:
-            spec = self.layout.datasets[key].spec
+            dataset = self.layout.datasets[key]
+            spec = dataset.spec
             item = {"id": key, "group": spec.group, "month": spec.month}
-            item.update(monthly_extremes(self.layout.datasets[key]))
+            item.update(monthly_extremes(dataset))
+            if dataset.receipts:
+                # Reuse only the returned handles with their authorized metadata.
+                # Do not replay local details, amounts or snapshot row numbers.
+                item["receipts"] = [
+                    {field: row[field] for field in ("receipt", "label", "account", "merchant")}
+                    for row in self.view.dataset(dataset)["rows"]
+                ]
             for field in ("account", "merchant"):
                 if value := getattr(spec, field):
                     item[field] = self.view.name(field, value)

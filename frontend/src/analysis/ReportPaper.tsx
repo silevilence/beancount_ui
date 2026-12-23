@@ -2,6 +2,11 @@ import { useState, type ReactNode } from "react";
 import { money } from "../format";
 import { Notice } from "../ui";
 import { Chart, Metrics, amount } from "./Charts";
+import {
+  analysisSummary,
+  analysisTitle,
+  LocalDetails,
+} from "./LocalCalculation";
 import { Dialog, Icon } from "./shared";
 import {
   fields,
@@ -164,6 +169,7 @@ function ChangeTable({ finding, scope }: { finding: Finding; scope: Scope }) {
 }
 
 function description(f: Finding) {
+  if (analysisTitle(f)) return analysisSummary(f);
   const subject = fields[f.field] + calculations[f.operation];
   const value =
     f.value === null
@@ -197,13 +203,25 @@ export function DirectAnswer({ turn }: { turn: ReportTurn }) {
       {!!turn.facts?.length && (
         <div className="ar-facts">
           <small>本地计算</small>
-          {turn.facts.map((fact, i) => (
-            <p key={i}>
-              {[fact.month, fact.account, fact.merchant, description(fact)]
-                .filter(Boolean)
-                .join(" · ")}
-            </p>
-          ))}
+          {turn.facts.map((fact, i) => {
+            const title = analysisTitle(fact);
+            const label = [
+              fact.month,
+              fact.account,
+              fact.merchant,
+              description(fact),
+            ]
+              .filter(Boolean)
+              .join(" · ");
+            return title ? (
+              <section key={i} aria-label={title}>
+                <p>{label}</p>
+                <LocalDetails finding={fact} />
+              </section>
+            ) : (
+              <p key={i}>{label}</p>
+            );
+          })}
         </div>
       )}
       {turn.warnings.map((w) => (
@@ -329,7 +347,10 @@ function labelFor(block: Block, data: Source) {
   const group = groups[data.spec.group];
   if (block.kind === "metric") return "收支汇总";
   if (block.kind === "section")
-    return fields[block.finding.field] + calculations[block.finding.operation];
+    return (
+      analysisTitle(block.finding) ||
+      fields[block.finding.field] + calculations[block.finding.operation]
+    );
   if (block.kind === "table") return group + "明细";
   const series = block.field === "both" ? "收支" : fields[block.field];
   return block.kind === "pie"
@@ -382,9 +403,10 @@ function Panel({
             <Icon name="spark" />
             <div>
               <strong>
-                {block.finding.operation === "contribution"
-                  ? "增长排行"
-                  : "关键发现"}
+                {analysisTitle(block.finding) ||
+                  (block.finding.operation === "contribution"
+                    ? "增长排行"
+                    : "关键发现")}
               </strong>{" "}
               {block.finding.operation === "contribution" &&
               block.finding.rows.length
@@ -394,6 +416,7 @@ function Panel({
             </div>
             {source}
           </div>
+          <LocalDetails finding={block.finding} />
           {block.finding.rows.length > 0 && (
             <>
               {!!block.finding.fastest_growth?.length && (

@@ -120,7 +120,37 @@ export interface Comparison {
   growth: string | null;
   contribution: string | null;
 }
+export interface PurchasePeriod {
+  start: string;
+  end: string;
+  count: number;
+  per_30_days: string;
+  mean?: string | null;
+  median?: string | null;
+}
+export type LocalCalculation =
+  | { periods: PurchasePeriod[] }
+  | {
+      reduction: number;
+      start: string;
+      end: string;
+      expense: string;
+      baseline_net: string;
+      simulated_net: string;
+    }
+  | {
+      selection: "category" | "receipt";
+      date: string;
+      user_mentioned_once: boolean;
+      baseline_net: string;
+      simulated_net: string;
+      baseline_rank: number;
+      simulated_rank: number;
+      baseline_anomaly: boolean | null;
+      simulated_anomaly: boolean | null;
+    };
 export interface Finding {
+  local?: LocalCalculation | null;
   top_amount?: string | null;
   top_currency?: string;
   operation: string;

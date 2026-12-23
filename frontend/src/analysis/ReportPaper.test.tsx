@@ -358,3 +358,115 @@ it("关键发现只用本地证据，把首末月差额、贡献和异常讲清�
   expect(screen.getByText(/Food 增幅最高，增长 100.05%/)).toBeVisible();
   expect(summary(turn)).toContain("Food");
 });
+
+it("对话预算与排除模拟分开标示金额、基准、假设和异常", () => {
+  const base = {
+    field: "expenses" as const,
+    unit: "CNY",
+    labels: [],
+    rows: [],
+    account: "Expenses:Food",
+    merchant: "",
+    month: "",
+  };
+  const turn = {
+    ...report.turns[0],
+    blocks: [],
+    answer: "按你选择的条件模拟。",
+    facts: [
+      {
+        ...base,
+        operation: "simulate_budget",
+        observation: "模拟下调所选科目",
+        value: "14.77",
+        local: {
+          start: "2026-06-16",
+          end: "2026-07-31",
+          expense: "147.65",
+          reduction: 10,
+          baseline_net: "-47.65",
+          simulated_net: "-32.88",
+        },
+      },
+      {
+        ...base,
+        operation: "exclude_expense",
+        observation: "假设排除整类",
+        value: "550.00",
+        labels: ["2026-03"],
+        local: {
+          selection: "category" as const,
+          date: "",
+          user_mentioned_once: false,
+          baseline_net: "350.00",
+          simulated_net: "900.00",
+          baseline_rank: 4,
+          simulated_rank: 1,
+          baseline_anomaly: true,
+          simulated_anomaly: false,
+        },
+      },
+    ],
+  };
+  render(<DirectAnswer turn={turn} />);
+  const budget = screen.getByRole("region", { name: "预算模拟" });
+  expect(budget).toHaveTextContent(/10%.*14.77/);
+  expect(budget).toHaveTextContent(/原结余.*47.65.*模拟结余.*32.88/);
+  const exclude = screen.getByRole("region", { name: "排除支出模拟" });
+  expect(exclude).toHaveTextContent(/整类.*550.00/);
+  expect(exclude).toHaveTextContent(/第 4.*第 1/);
+  expect(exclude).toHaveTextContent(/异常.*未见异常/);
+  expect(exclude).toHaveTextContent("未修改账本");
+});
+
+it("报告里用实际日期范围核对笔数、折算频率、笔均和中位数", () => {
+  const finding = {
+    operation: "purchase_size",
+    field: "expenses" as const,
+    unit: "CNY",
+    labels: [],
+    rows: [],
+    observation: "笔均支出增加",
+    value: null,
+    local: {
+      periods: [
+        {
+          start: "2026-08-20",
+          end: "2026-08-31",
+          count: 0,
+          per_30_days: "0.00",
+          mean: null,
+          median: null,
+        },
+        {
+          start: "2026-09-01",
+          end: "2026-09-30",
+          count: 3,
+          per_30_days: "3.00",
+          mean: "3340.00",
+          median: "10.00",
+        },
+      ],
+    },
+  };
+  render(
+    <ReportPaper
+      report={{
+        ...report,
+        turns: [
+          {
+            ...report.turns[0],
+            blocks: [{ kind: "section", dataset: "a", finding, advice: "" }],
+          },
+        ],
+      }}
+      revision={report.revision}
+    />,
+  );
+  const panel = screen.getByRole("region", { name: "单次消费" });
+  expect(panel).toHaveTextContent(/2026-08-20.*2026-08-31/);
+  expect(panel).toHaveTextContent(/笔均.*3,340.00/);
+  expect(panel).toHaveTextContent(/中位数.*10.00/);
+  expect(panel).toHaveTextContent("—");
+  expect(panel).not.toHaveTextContent("undefined");
+});

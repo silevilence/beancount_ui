@@ -132,6 +132,7 @@ def simulate_budget(book: Book, data: Dataset, reduction: str) -> Finding:
         raise AnswerIssue("请先按一个具体支出科目查询，不限定商家，不可调整所有科目。")
     start, end, items = book.matching(spec)
     percent = REDUCTIONS[reduction]
+    result.scenario = reduction
     with localcontext(prec=book.precision):
         expense = sum((e.number for e in items), Decimal(0))
         if expense <= 0:

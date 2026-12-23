@@ -256,11 +256,15 @@ class Layout:
                 for f in self.findings.values()
                 if f.id not in self.prior
             )
-        # A table alone does not include the locally computed share. Keep it
-        # with the report even when the model omitted the corresponding section.
+        # A plain table omits local comparisons and simulations. Preserve them
+        # even if the model didn't explicitly add a section.
         shown = {b["finding"]["id"] for b in blocks if b["kind"] == "section"}
         for f in self.findings.values():
-            if f.id not in self.prior and f.id not in shown and f.top_amount is not None:
+            if (
+                f.id not in self.prior
+                and f.id not in shown
+                and (f.top_amount is not None or f.local is not None)
+            ):
                 blocks.append(
                     {
                         "kind": "section",

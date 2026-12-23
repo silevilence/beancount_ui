@@ -5,7 +5,7 @@ import json
 import pytest
 from beancount_ui.app import create_app
 from fastapi.testclient import TestClient
-from test_analysis_api import reply, run, setup_run
+from test_analysis_api import BASE, follow, reply, run, setup_run
 
 SCOPE = {"start": "2026-06-16", "end": "2026-07-31", "currency": "CNY"}
 
@@ -393,3 +393,76 @@ def test_summary_exclusion_cannot_select_a_receipt(ledger, monkeypatch):
     state = run(client, preview)
     assert not state["steps"][1]["ok"]
     assert "tx_expireda" not in str(calls)
+
+
+def test_combined_followups_keep_assumptions_but_not_local_numbers(ledger, monkeypatch):
+    unusual_month(ledger)
+    append(ledger, '2026-04-22 * "group"\n  Expenses:Food 300 CNY\n  Assets:Cash\n')
+    client = TestClient(create_app(ledger.settings))
+    scope = {
+        "start": "2026-01-01",
+        "end": "2026-04-30",
+        "currency": "CNY",
+        "mode": "deep",
+        "hide_merchant": True,
+        "hide_note": True,
+    }
+
+    def model(body, n):
+        prompt = json.loads(body["messages"][1]["content"])
+        if n == 1:
+            return reply(("list_accounts", {}))
+        if n == 2:
+            return reply(
+                ("get_statistics", {"group": "month", "account": "Expenses:Food"}),
+                ("get_statistics", {"group": "month", "account": "Expenses:Online"}),
+                ("get_statistics", {"group": "transactions", "account": "Expenses:Online"}),
+            )
+        if n == 3:
+            food = json.loads(body["messages"][-3]["content"])["id"]
+            return reply(
+                ("purchase_frequency", {"dataset": food}), ("purchase_size", {"dataset": food})
+            )
+        if n == 4:
+            return reply(text="对比首末月，账本消费频率上升，笔均支出增加。")
+        if n == 5:
+            return reply(text="保留用餐安排，先分开记录聚餐和日常用餐，月底复核。")
+        if n == 6:
+            tx = next(s for s in prompt["previous"][0]["sources"] if s["group"] == "transactions")
+            return reply(
+                ("exclude_expense", {"dataset": tx["id"], "receipt": tx["receipts"][0]["receipt"]})
+            )
+        if n == 7:
+            key = json.loads(body["messages"][-1]["content"])["dataset"]
+            return reply(("add_table", {"dataset": key}), ("finish_report", {}))
+        if n == 8:
+            online = next(
+                s
+                for s in prompt["previous"][0]["sources"]
+                if s["account"] == "Expenses:Online" and s["group"] == "month"
+            )
+            return reply(("simulate_budget", {"dataset": online["id"], "reduction": "ten_percent"}))
+        if n == 9:
+            return reply(text="假设调低网购预算，其他收支保持不变。")
+        assert prompt["previous"][-1]["findings"][0]["scenario"] == "ten_percent"
+        return reply(text="月底对照刚才的网购预算检查。")
+
+    data, preview, calls = setup_run(client, monkeypatch, model, scope, "餐饮为什么增加")
+    state = run(client, preview)
+    for question in [
+        "不想少吃，有什么建议",
+        "给份报告，去掉三月那笔一次性网购呢",
+        "只调低网购预算能省多少",
+        "怎么检查",
+    ]:
+        assert state["phase"] == "ready" and all(s["ok"] for s in state["steps"])
+        state = run(client, follow(client, data, state, question).json())
+    turns = state["report"]["turns"]
+    assert len(turns[0]["facts"]) == 2
+    assert turns[2]["blocks"][-1]["finding"]["value"] == "600.00"
+    assert turns[3]["facts"][0]["value"] == "55.00"
+    assert len(calls) == 10
+    for marker in ("600.00", "55.00", "500.65", "per_30_days", "simulated_net", "baseline_rank"):
+        assert marker not in str(calls)
+    saved = client.post(BASE + "/save", json={"ticket": state["ticket"], "title": "模拟"}).json()
+    assert client.get(BASE + "/history/" + saved["id"]).json()["report"]["turns"] == turns

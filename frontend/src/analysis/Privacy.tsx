@@ -126,13 +126,13 @@ export function SettingsDialog({
       />
       <p>
         {deep
-          ? "可查看范围内的商家、交易摘要与单笔收支。"
+          ? "可查询单笔收支。商家和摘要可分别隐藏。"
           : "仅允许按日期和收支科目汇总，不发送交易明细。"}
       </p>
       {toggle(
         "protect",
         "金额保护",
-        "使用占位符替代金额与精确比例，在本地计算。",
+        "发给模型的账本金额和精确比例用随机代号替代。本地仍显示真实结果。",
       )}
       {deep && (
         <>
@@ -157,7 +157,8 @@ export function SettingsDialog({
         </Notice>
       )}
       <p>
-        日期、分类、排名和趋势仍可能透露消费习惯。开关只适用于网页 AI 分析。
+        只适用于网页 AI
+        分析。日期、分类、排名和趋势可能透露消费习惯。模型有时能判断金额为零，或结合公开价格推测金额。
       </p>
     </Dialog>
   );
@@ -208,16 +209,16 @@ export function PreviewDialog({
       <pre>{preview.question}</pre>
       <p>
         {scope.protect
-          ? "请核对月份和遮蔽后的内容。范围内可确定的月份会保留，隐藏的金额无法用作比较条件。"
-          : "确认后将发送真实金额与精确比例。"}
+          ? "请核对遮蔽后的问题。请勿透露或确认金额，文字和暗语可能漏过遮蔽。"
+          : "确认后将发送真实金额与精确比例。请检查问题中的敏感信息。"}
       </p>
-      <h3>后续工具返回示例</h3>
+      <h3>后续查询示例</h3>
       <div className="ar-sample">
-        <small>本地示例 · 虚构金额</small>
+        <small>本地显示示例</small>
         <b>餐饮　25.50 {scope.currency}</b>
-        <small>模型可见</small>
+        <small>{scope.protect ? "模型收到随机代号" : "模型收到真实金额"}</small>
         <b>
-          餐饮　{scope.protect ? "{{m_example}}" : "25.50"} {scope.currency}
+          餐饮　{scope.protect ? "{{m_abcdefgh}}" : "25.50"} {scope.currency}
         </b>
         {scope.mode === "deep" && (
           <span>
@@ -228,10 +229,14 @@ export function PreviewDialog({
       </div>
       <p>
         {scope.mode === "deep"
-          ? "允许按权限查询流水。"
-          : "不发送商家、摘要或交易明细。"}
-        排名和趋势可能透露消费习惯。确认后可连续调用工具，最多 {preview.limit}{" "}
-        次，最长 {duration(preview.time_limit)}，可能消耗模型额度。
+          ? "可查单笔记录，模型可能看出交易笔数。"
+          : "工具仅提供汇总，不发送商家、摘要或单笔明细。"}
+        {scope.protect &&
+          "模型能看到日期、科目、排名、变化方向和模拟所选的预算档位，有时能判断零值或结合外部信息推测金额。"}
+      </p>
+      <p>
+        确认后可连续调用工具，最多 {preview.limit} 次，最长{" "}
+        {duration(preview.time_limit)}，可能消耗模型额度。
       </p>
       <details>
         <summary>查看首轮完整请求（不含密钥）</summary>

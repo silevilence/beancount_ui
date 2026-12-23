@@ -59,12 +59,14 @@ class Finding:
     rows: list[dict] = list_field(default_factory=list)
 
     local: dict | None = None  # Additional browser-only calculations, never projected.
+    scenario: str = ""  # Public preset chosen by the model, never a measured ratio.
 
     def visible(self, view: Visibility):
         return {
             "id": self.id,
             "dataset": self.dataset,
             "operation": self.operation,
+            **({"scenario": self.scenario} if self.scenario else {}),
             "field": self.field,
             "group": self.group,
             "observation": self.observation,

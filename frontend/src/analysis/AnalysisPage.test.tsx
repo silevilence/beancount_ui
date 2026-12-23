@@ -71,6 +71,10 @@ it("预览仅显示模型可见的问题，确认前不发送，停止后忽略�
   await screen.findByText("金额保护已开启");
   const dialog = await ask();
   expect(dialog.getByText("查餐饮〔数字〕元")).toBeVisible();
+  expect(dialog.getByText(/本地显示示例/)).toBeVisible();
+  expect(dialog.getByText(/{{m_abcdefgh}}/)).toBeVisible();
+  expect(dialog.getByText(/请勿透露或确认金额/)).toBeVisible();
+  expect(dialog.getByText(/预算档位/)).toBeVisible();
   expect(dialog.queryByText(/9999/)).toBeNull();
   const data = JSON.parse(String(calls.mock.calls.at(-1)?.[1]?.body));
   expect(data.scope).toMatchObject({
@@ -113,6 +117,8 @@ it("深度分析可隐藏商家与摘要，选择明文金额须单独确认，�
   fireEvent.click(apply);
   const dialog = await ask();
   expect(dialog.getByText(/商家代号/)).toBeVisible();
+  expect(dialog.getByText(/确认后将发送真实金额/)).toBeVisible();
+  expect(dialog.queryByText(/{{m_abcdefgh}}/)).toBeNull();
   expect(
     JSON.parse(String(calls.mock.calls.at(-1)?.[1]?.body)).scope,
   ).toMatchObject({
