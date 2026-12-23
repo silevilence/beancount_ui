@@ -4,6 +4,7 @@ from calendar import monthrange
 from collections import defaultdict
 from datetime import date
 from decimal import Decimal, localcontext
+from statistics import median
 
 from ..statistics import account_kind, periods
 from .calculations import Finding, rounded
@@ -65,6 +66,11 @@ def purchases(book: Book, data: Dataset, name: str) -> Finding:
                     "per_30_days": rounded(Decimal(30 * len(amounts)) / span),
                 }
             )
+            if name == "purchase_size":
+                rows[-1].update(
+                    mean=rounded(sum(amounts) / len(amounts)) if amounts else None,
+                    median=rounded(median(amounts)) if amounts else None,
+                )
         result.local = {"periods": rows}
         a, b = samples[0], samples[-1]
         if len(rows) == 1:
@@ -79,6 +85,13 @@ def purchases(book: Book, data: Dataset, name: str) -> Finding:
                 + "，按天折算频率"
                 + direction(len(a) * days[-1], len(b) * days[0])
             )
+            if name == "purchase_size":
+                result.observation += (
+                    "，笔均支出"
+                    + direction(sum(a) * len(b), sum(b) * len(a))
+                    + "，中位数"
+                    + direction(median(a), median(b))
+                )
         if partial:
             result.observation += "，含非完整时段"
         return result

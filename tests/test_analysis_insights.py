@@ -2,6 +2,7 @@
 
 import json
 
+import pytest
 from beancount_ui.app import create_app
 from fastapi.testclient import TestClient
 from test_analysis_api import reply, run, setup_run
@@ -114,3 +115,35 @@ def test_frequency_respects_deep_merchant_alias(ledger, monkeypatch):
     assert fact["merchant"].startswith("商家_")
     assert [row["count"] for row in fact["local"]["periods"]] == [1, 2]
     assert "Deli" not in str(calls) and "Other" not in str(calls)
+
+
+@pytest.mark.parametrize(
+    "end_values,counts,means,medians,local",
+    [
+        ([10, 10, 10], "增加", "持平", "持平", ("10.00", "10.00")),
+        ([15, 25], "持平", "增加", "增加", ("20.00", "20.00")),
+        ([10, 10, 10000], "增加", "增加", "持平", ("3340.00", "10.00")),
+        ([9, 11], "持平", "持平", "持平", ("10.00", "10.00")),
+        ([0, -25], None, None, None, (None, None)),
+    ],
+)
+def test_purchase_size_is_per_receipt_not_unit_price(
+    ledger, monkeypatch, end_values, counts, means, medians, local
+):
+    for month, values in [("06", [9, 11]), ("07", end_values)]:
+        for amount in values:
+            append(
+                ledger, f'2026-{month}-25 * "sale"\n  Expenses:Food {amount} CNY\n  Assets:Cash\n'
+            )
+    visible, fact, wire = ask(ledger, monkeypatch, "purchase_size")
+    last = fact["local"]["periods"][-1]
+    assert (last["mean"], last["median"]) == local
+    observation = visible["observation"]
+    if counts:
+        assert f"消费笔数{counts}" in observation
+        assert f"笔均支出{means}" in observation
+        assert f"中位数{medians}" in observation
+    else:
+        assert "无法比较" in observation
+    assert "单价" not in observation
+    assert "3340.00" not in wire and "per_30_days" not in wire

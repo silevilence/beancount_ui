@@ -47,6 +47,7 @@ LABELS = {
     "get_statistics": "汇总账本收支",
     "calculate": "计算统计量与变化",
     "purchase_frequency": "比较消费笔数和频率",
+    "purchase_size": "比较单次消费和中位数",
     "query_bql": "查询授权分录",
     "clarify": "需要补充条件",
     "finish_report": "完成分析",
@@ -98,6 +99,12 @@ def definitions(book: Book):
             "purchase_frequency",
             "用按月、周或日分组的 dataset 比较首末期账本消费笔数和按天折算的频率。"
             "同一交易的支出合并，退款不算购买。不可据此推断实际就餐次数。",
+            Table,
+        ),
+        tool(
+            "purchase_size",
+            "用按月、周或日分组的 dataset 比较首末期笔均支出与中位数，同时核对消费笔数和频率。"
+            "只统计正支出交易，不能推断单价。",
             Table,
         ),
         tool("clarify", "确实需要补充信息或未获授权时提出追问", Clarify),
@@ -218,14 +225,14 @@ class Tools:
             )
         if name in {"get_statistics", "query_bql"}:
             return self.query(name, args)
-        if name in {"calculate", "purchase_frequency"}:
+        if name in {"calculate", "purchase_frequency", "purchase_size"}:
             params = (Compute if name == "calculate" else Table).model_validate(args)
             if params.dataset not in self.layout.datasets:
                 raise ValueError("无效查询编号")
             data = self.layout.datasets[params.dataset]
             if self.focus_month and not data.spec.month:
                 raise AnswerIssue("不能用全期汇总代表刚才的月份，请按 focus_month 查询。")
-            if name == "purchase_frequency":
+            if name in {"purchase_frequency", "purchase_size"}:
                 return self.record(purchases(self.book, data, name))
             if params.field == "net" and (data.spec.account or data.spec.merchant):
                 if data.spec.group != "month":
