@@ -68,7 +68,10 @@ export function LocalDetails({ finding: f }: { finding: Finding }) {
         )}
         {last && <PeriodRow row={last} unit={f.unit} />}
         <p>
-          按实际天数折算。同笔支出合并，净额为正才计入，单独退款不算购买。记账笔数不能证明就餐次数或商品单价。
+          按实际天数折算。同笔支出合并，净额为正才计入，单独退款不算购买。
+          {f.operation === "purchase_size" &&
+            "中位数按金额排序，奇数笔取中间一笔，偶数笔取中间两笔的平均值。"}
+          记账笔数不能证明就餐次数或商品单价。
         </p>
       </div>
     );

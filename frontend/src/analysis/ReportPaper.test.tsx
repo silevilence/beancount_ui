@@ -419,6 +419,32 @@ it("对话预算与排除模拟分开标示金额、基准、假设和异常", (
   expect(exclude).toHaveTextContent("未修改账本");
 });
 
+it("文字未通过核验时只展示本地结果和提示，避免给提示标上 AI 解读", () => {
+  const turn = {
+    ...report.turns[0],
+    local_only: true,
+    answer: "本轮 AI 解读未通过核验，仅显示本地计算。",
+    facts: [
+      {
+        field: "expenses" as const,
+        operation: "sum",
+        value: "14.77",
+        unit: "CNY",
+        labels: [],
+        rows: [],
+        account: "Expenses:Food",
+        merchant: "",
+        month: "",
+        observation: "",
+      },
+    ],
+  };
+  render(<DirectAnswer turn={turn} />);
+  expect(screen.getByText(/未通过核验/)).toBeVisible();
+  expect(screen.getByText(/Expenses:Food.*14.77/)).toBeVisible();
+  expect(screen.queryByText(/AI 解读 · 仅供参考/)).toBeNull();
+});
+
 it("同日同金额排除单笔时显示来源行、科目和已隐藏的商家代号", () => {
   const facts = ["Food", "Online"].map((name, i) => ({
     field: "net" as const,
@@ -503,6 +529,7 @@ it("报告里用实际日期范围核对笔数、折算频率、笔均和中位�
   expect(panel).toHaveTextContent(/2026-08-20.*2026-08-31/);
   expect(panel).toHaveTextContent(/笔均.*3,340.00/);
   expect(panel).toHaveTextContent(/中位数.*10.00/);
+  expect(panel).toHaveTextContent("偶数笔取中间两笔的平均值");
   expect(panel).toHaveTextContent("—");
   expect(panel).not.toHaveTextContent("undefined");
   expect(panel.textContent?.match(/单次消费/g)).toHaveLength(1);

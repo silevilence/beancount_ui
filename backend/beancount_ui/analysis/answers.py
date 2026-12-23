@@ -24,7 +24,7 @@ ONE_ACTION = (
     "只写一个可执行的行动，说明理由和验证方法，尽量合成简短的一段。"
     "遵守用户限制，用上文已核实的事实，不追加无关查询。"
     "餐饮笔数上升而用户不愿少吃时，可建议标记拆单或加购，核对金额变化。"
-    "合并记账和限制笔数本身不会省钱，不要把笔数回落当成目标。"
+    "按实际交易保留原始记录，仅标记或核对，不建议拆分或合并记账。笔数回落本身不会省钱。"
 )
 HIDDEN_CHECK = (
     "用户在核实已隐藏的数字。用一句话说明无法确认或否定，请用户自行对照本地结果。"
@@ -67,7 +67,17 @@ MEASURES = {
     "笔均支出": "mean",
     "中位数": "median",
 }
-CLAIM = re.compile(r"(频率|频次|笔数|笔均支出|笔均|中位数)(?:有所|明显)?(上升|增加|减少|下降|持平)")
+CLAIM = re.compile(
+    r"(频率|频次|笔数|笔均支出|笔均|中位数)(?:有所|明显|反而|都|均|也)?(上升|增加|减少|下降|持平)"
+)
+MEAN = r"(?:笔均(?:支出|金额)?|每笔平均支出|平均值|均值)"
+MEDIAN = r"(?:中位数|中位值)"
+LEVELS = re.compile(
+    rf"(?:{MEAN}|{MEDIAN})(?:仍然?|明显|略微?|远远?|大致|基本)?"
+    rf"(?:[高低大等小]于|超过|接近)(?:{MEAN}|{MEDIAN})|"
+    rf"(?:{MEAN}|{MEDIAN})(?:和|与|跟|比)(?:{MEAN}|{MEDIAN})(?:相比)?"
+    r"(?:更|略|基本|大致)?(?:相等|一样|相同|接近|高|低|大|小)"
+)
 
 
 def named_accounts(text: str, view: Visibility) -> set[str]:
@@ -92,7 +102,7 @@ def check_purchases(text, findings, datasets, view, question):
         before = match.string[: match.start()]
         sentence = re.split(r"[。!?;\n]", before)[-1]
         clause = sentence.rsplit(",", 1)[-1]
-        if re.search(r"如果|假如|若是|是否|假设|未必|不一定", clause):
+        if re.search(r"如果|假如|若|是否|假设|未必|不一定", clause):
             continue
         accounts = named_accounts(clause, view) or named_accounts(sentence, view)
         if not accounts:
@@ -297,6 +307,10 @@ def check_answer(text, question, calendar, merchant_amount, has_share, view, bud
         ):
             raise AnswerIssue(style)
 
+    if style in {ONE_ACTION, ONE_SENTENCE} and re.search(
+        r"(?<!不要)(?<!避免)(?:拆(?:分)?成(?:多|几|两)笔(?:记账|记录)|合并记(?:成|为)一笔)", text
+    ):
+        raise AnswerIssue("人为拆分或合并记账会改变笔数口径。保留原始交易，只建议标注和对照核实。")
     if re.search(r"(?:不想|不要|不愿|不能|别)少吃", question) and re.search(
         r"少安排一次|最多.{0,3}笔餐饮|更少的.{0,8}笔数|限频|"
         r"(?:压|控制|限制|降低|减少)(?:住|购买|消费|餐饮|吃饭)?"
@@ -314,6 +328,28 @@ def check_answer(text, question, calendar, merchant_amount, has_share, view, bud
             r"不代表|不等于|无法|不能|未必|不一定|不足以|没有证据|尚不清楚|可能|是否", clause
         ):
             continue
+        if budget and re.search(
+            r"(?:调节|调整|压缩|节省|削减)空间最[大小]|(?:都?是|属于)(?:日常|生活|非)?必[需须]",
+            clause,
+        ):
+            raise AnswerIssue(
+                "模拟不能判断消费是否必需或哪个科目最容易节省。请按用户选择与试算幅度解释方案。"
+            )
+        if re.search(
+            rf"(?:若|如果|假如|一旦).{{0,50}}(?:说明|证明|表明|意味着).{{0,15}}"
+            rf"(?:过去|之前|上个?月|此前|{DIGIT}+\s*月\s*比|[0-9]{{4}}-[0-9]{{2}}\s*比)",
+            clause,
+        ):
+            raise AnswerIssue(
+                "新记录不能证明过去的原因。建议核对当时的账单，或仅用新增标记跟踪今后的变化。"
+            )
+        # Never consult the unmasked numbers to accept or reject a guess.
+        # A failed guess and a lucky hit must receive the same feedback.
+        if LEVELS.search(clause):
+            raise AnswerIssue(
+                "只知道笔均和中位数各自的变化方向，不能判断两者的大小关系或消费分布。"
+                "请只说已核实的方向，提醒用户在本地对照。"
+            )
         if re.search(
             r"(?:少数|集中|分散).{0,25}(?:就是|才是|说明).{0,10}(?:偶发|习惯|常态)|"
             r"小额集中度|吃得更多次|去得更频繁|量增价减|"
@@ -342,7 +378,15 @@ def check_answer(text, question, calendar, merchant_amount, has_share, view, bud
     )
     check = MONTH.sub("", check)
     if budget:
-        check = allow_scenario_rate(check, *budget, view)
+        preset, account = budget
+        tier_claims = {
+            "five_percent": r"最(?:温和|保守)|最低档|最小档",
+            "ten_percent": r"中(?:间|等)档",
+            "twenty_percent": r"最激进|最高档|最大档",
+        }
+        if any(key != preset and re.search(claim, check) for key, claim in tier_claims.items()):
+            raise AnswerIssue("档位与已选方案不符。请省略档位名和比例，只解释试算的目的。")
+        check = allow_scenario_rate(check, preset, account, view)
     check = re.sub(r"(?<![\d.])(?:0?[1-9]|[12]\d|3[01])\s*(?=日)", "", check)
     check = re.sub(r"(?m)^\s*\(?[1-9][.、)](?!\d)", "", check)
     check = re.sub(r"(?<![\d.,])\d{1,2}\s*(?=个?月|天|周|条建议|个步骤)", "", check)
@@ -353,6 +397,11 @@ def check_answer(text, question, calendar, merchant_amount, has_share, view, bud
         check,
         re.I,
     ):
+        if budget:
+            raise AnswerIssue(
+                "预算已算好。请用 finish_answer 写一句话说明只试调所选科目、其余收支不变。"
+                "不要重复比例、档位、成数、金额、代号和数字，不要补查。"
+            )
         raise AnswerIssue(
             "请用 finish_answer 重写简短文字，省略数字、日期范围、代号和占位符。"
             "保留已有计算，无需补查或新增图表。"

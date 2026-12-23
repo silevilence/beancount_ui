@@ -196,10 +196,16 @@ function description(f: Finding) {
 export function DirectAnswer({ turn }: { turn: ReportTurn }) {
   return (
     <div className="ar-answer">
-      <small>
-        <Icon name="spark" /> AI 解读 · 仅供参考
-      </small>
-      <p>{turn.answer}</p>
+      {turn.local_only ? (
+        <Notice tone="warn">{turn.answer}</Notice>
+      ) : (
+        <>
+          <small>
+            <Icon name="spark" /> AI 解读 · 仅供参考
+          </small>
+          <p>{turn.answer}</p>
+        </>
+      )}
       {!!turn.facts?.length && (
         <div className="ar-facts">
           <small>本地计算</small>

@@ -18,6 +18,7 @@ from .scope import Scope
 from .tools import LABELS, Empty, Tools, definitions, encode
 
 CALL_LIMIT = 20
+FAILURE_LIMIT = 3
 TIME_LIMIT = 180
 MAX_CONTEXT = 160_000
 TURN_LIMIT = 12
@@ -50,7 +51,9 @@ def instructions():
         "尊重用户明确的限制，不自行添加偏好。要求一句话或一个办法时只写一个简短行动，"
         "把理由或复盘合入同一句。给建议或改写待办时已有上文就直接答，不重做统计。"
         "如果用户不想少吃或换店，就保留原有饮食，不要控制消费笔数或减少就餐。"
-        "根据查到的变化，给出能执行和核对的做法，不直接把笔数当成要压低的目标。"
+        "根据查到的变化，给出能执行和核对的做法。按原始交易核对，保留记账口径，"
+        "可以备注是否加购或拆单，不要建议拆分或合并记账来改变笔数。"
+        "核实过去要查当时的账单，新记录只能用于之后的比较，不能证明过去的消费原因。"
         "金额占比仅表示金额分布。分析某类支出变化时，先 list_accounts，"
         "再按该具体科目 get_statistics(group=month)，比较交易频率用 purchase_frequency，"
         "问增加原因、每笔是否更高或是否次数变多用 purchase_size，可同时获得笔数与按天折算频率。"
@@ -58,15 +61,18 @@ def instructions():
         "purchase_size 已含同期净支出的方向，退款会冲减净支出。解释时直接回答，不额外绘图。"
         "只比较首末期，指明范围。频率已按天折算，不猜天数差异或变化幅度。"
         "只说账本交易笔数，不能说人去得更频繁、吃得更多次。笔均不等于单价。"
+        "笔均和中位数只提供各自首末期的变化方向，不能判断两者谁大、是否相等或消费分布。"
         "用户说某笔是一次性时，明确这是用户给出的条件，不猜测次数或物价变化。"
         "问去掉支出后的结余时用 exclude_expense。指定某笔须有深度权限，"
         "按科目和月份查 transactions，用返回的 receipt，或复用历史 receipts。"
         "多笔不能确定时请用户说明日期或商家。汇总模式仅模拟某月整类，不能冒充单笔。"
         "问能省多少时用 simulate_budget，按单个具体支出科目筛选，不动用户排除的科目。"
         "预算只有三个预设档位，分别为 five_percent、ten_percent、twenty_percent。"
+        "用用户指定的范围、试算幅度解释方案，不猜消费是否必需或哪个科目最容易节省。"
         "通常只选一个假设，用户要求比较时才做多档。模拟自带原结余与新结余，"
-        "无需 add_metric，直接 finish_answer。单一方案可写如‘假设预算下调一成’，"
-        "必须符合所选档位，只举已选方案，不写实际金额、占比或英文档位。"
+        "无需 add_metric，直接 finish_answer。请用一句话解释试算思路。"
+        "三个档位依次为小幅、中等、大幅。所选比例、节省和结余会由本地列出，"
+        "不复述数字、成数、英文档位或代号，不写实际金额和占比。"
         "没选档位可提出一个假设，不能从被隐藏的数字猜测用户选择。每项模拟从原账本独立计算，"
         "明确假设与实际区别，具体数字请看本地结果。"
         "首末月变化不能证明逐月上涨，"
@@ -139,6 +145,7 @@ class Session:
             {"role": "user", "content": encode(self.prompt)},
         ]
         self.failures = 0
+        self.answer_rejections = 0
 
     @contextmanager
     def locked(self):
@@ -310,6 +317,17 @@ class Session:
             "limit": CALL_LIMIT,
         }
 
+    def recover_answer(self, exc):
+        # Only exhausted prose validation can fall back to a local card.
+        # Authorization, query and provider failures remain errors.
+        if not isinstance(exc, AnswerIssue):
+            return False
+        self.answer_rejections += 1
+        if self.answer_rejections >= FAILURE_LIMIT and self.tools.layout.keep_local_results():
+            self.phase = "ready"
+            return True
+        return False
+
     def accept(self, answer, service):
         if not answer.tool_calls:
             if not self.tools.layout.blocks:
@@ -319,7 +337,9 @@ class Session:
                     # Text and tool replies share the retry budget. Never echo
                     # rejected model content or exception details.
                     self.failures += 1
-                    if self.failures >= 3:
+                    if self.recover_answer(exc):
+                        return
+                    if self.failures >= FAILURE_LIMIT:
                         raise ValueError("回答多次未通过核验，请简化问题后重试") from None
                     message = str(exc) if isinstance(exc, AnswerIssue) else ANSWER_RETRY
                     self.messages.append({"role": "user", "content": message})
@@ -354,6 +374,8 @@ class Session:
                 # Never forward raw validation errors, rejected calls or arbitrary text.
                 self.failures += 1
                 self.steps.append({"label": label, "ok": False})
+                if name == "finish_answer" and self.recover_answer(exc):
+                    return
                 self.messages.append(
                     {
                         "role": "user",
@@ -384,7 +406,7 @@ class Session:
                 replies.append(
                     {"role": "tool", "tool_call_id": key, "content": encode(outcome.data)}
                 )
-            if self.failures >= 3:
+            if self.failures >= FAILURE_LIMIT:
                 self.phase = "error"
                 self.note = "工具调用多次失败，请调整问题后重试"
                 break

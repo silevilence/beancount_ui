@@ -237,7 +237,11 @@ class Tools:
             findings.append(result.visible(self.view))
         return {
             "question": self.view.question(turn["question"]),
-            **({"answer": self.view.question(turn["answer"])} if turn.get("answer") else {}),
+            **(
+                {"answer": self.view.question(turn["answer"])}
+                if turn.get("answer") and not turn.get("local_only")
+                else {}
+            ),
             "sources": sources,
             "findings": findings,
         }

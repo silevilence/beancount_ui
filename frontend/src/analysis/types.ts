@@ -70,6 +70,7 @@ export interface Step {
 }
 export interface ReportTurn {
   answer?: string;
+  local_only?: boolean;
   facts?: Array<Finding & { month: string; account: string; merchant: string }>;
   blocks: Block[];
   sources: Record<string, Source>;

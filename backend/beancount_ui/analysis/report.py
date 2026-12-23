@@ -132,6 +132,7 @@ class Layout:
         self.question = question
         self.calendar = calendar_months(view.book.today)
         self.answer = ""
+        self.local_only = False
         self.datasets: dict[str, Dataset] = {}
         self.findings: dict[str, Finding] = {}
         self.prior: set[str] = set()
@@ -156,6 +157,16 @@ class Layout:
             or self.datasets.keys() - self.prior
             or self.findings.keys() - self.prior
         )
+
+    def keep_local_results(self) -> bool:
+        """Display completed analyses without accepting any rejected model text."""
+        if self.blocks or not any(
+            f.id not in self.prior and f.local is not None for f in self.findings.values()
+        ):
+            return False
+        self.local_only = True
+        self.answer = "本轮 AI 解读未通过核验，仅显示本地计算。请核对所选范围和模拟条件。"
+        return True
 
     def answer_directly(self, text: str):
         # Prose is an interpretation, never a source of monetary values. Render
@@ -252,6 +263,7 @@ class Layout:
                 "question": question,
                 "steps": steps.copy(),
                 "answer": self.answer,
+                **({"local_only": True} if self.local_only else {}),
                 "facts": facts,
                 "blocks": [],
                 "sources": {},

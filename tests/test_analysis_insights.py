@@ -526,7 +526,11 @@ def test_one_preset_after_user_excludes_food_and_model_attempts_three(ledger, mo
         "每两个日历日最多一笔餐饮类支出，已经买过的日子不再追加。",
         "下月同周少安排一次即可，用几个月验证是否真能把频率按住。",
         "把同样的钱集中在更少的账本餐饮笔数里，笔数回落就算有效。",
+        "照常吃，把每笔交易里的加购和饮品按实拆成多笔记账，让笔数更贴近真实结构。",
+        "建议把同一餐的多笔付款合并记成一笔。",
         "建议换店，找更便宜的餐厅。",
+        "下个月起标记加购，若当月加购笔数上升，说明之前餐饮增加主要来自额外点单。",
+        "月底核对新标签，若标记金额上升，说明十一月比六月多出的部分来自加购。",
         "一、设置每周预算。\n二、比较其他商家。",
     ],
 )
@@ -763,3 +767,120 @@ def test_budget_does_not_authorize_a_measured_rate_elsewhere(ledger, monkeypatch
     _, preview, calls = setup_run(client, monkeypatch, model, SCOPE, "模拟餐饮预算")
     state = run(client, preview)
     assert len(calls) == 6 and state["report"]["turns"][0]["answer"] == "假设餐饮预算下调一成。"
+
+
+@pytest.mark.parametrize(
+    "draft",
+    [
+        "笔均仍高于中位数，说明仍有少数较大的单子在拉高平均值。",
+        "中位数低于笔均支出。",
+        "笔均与中位数相等。",
+        "中位数与笔均相比更低。",
+    ],
+)
+def test_purchase_directions_cannot_establish_relative_levels(ledger, monkeypatch, draft):
+    purchases(ledger)  # Both averages equal their medians, including the last month.
+    client = TestClient(create_app(ledger.settings))
+    corrected = "笔均和中位数都下降了，请在本地比较具体数值。"
+
+    def model(body, n):
+        if n == 1:
+            return reply(("get_statistics", {"group": "month", "account": "Expenses"}))
+        if n == 2:
+            source = json.loads(body["messages"][-1]["content"])
+            return reply(("purchase_size", {"dataset": source["id"]}))
+        return reply(text=draft if n == 3 else corrected)
+
+    _, preview, calls = setup_run(client, monkeypatch, model, SCOPE, "比较笔均和中位数")
+    state = run(client, preview)
+    assert state["report"]["turns"][-1]["answer"] == corrected
+    assert len(calls) == 4 and draft not in str(calls[-1])
+    assert "40.00" not in str(calls) and "80.00" not in str(calls)
+
+
+@pytest.mark.parametrize(
+    "draft",
+    [
+        "餐饮是日常必需、可调节空间最大的一项。",
+        "假设餐饮预算下调一成，这是三个预设档位里最温和的一档。",
+    ],
+)
+def test_simulation_rejects_unjustified_assumptions_and_wrong_tier(ledger, monkeypatch, draft):
+    purchases(ledger)
+    client = TestClient(create_app(ledger.settings))
+
+    def model(body, n):
+        if n == 1:
+            return reply(("list_accounts", {}))
+        if n == 2:
+            return reply(("get_statistics", {"group": "month", "account": "Expenses:Food"}))
+        if n == 3:
+            key = json.loads(body["messages"][-1]["content"])["id"]
+            return reply(("simulate_budget", {"dataset": key, "reduction": "ten_percent"}))
+        if n == 4:
+            return reply(text=draft)
+        if n == 5:
+            return reply(text="餐饮支出都是非必需的。")
+        return reply(text="假设餐饮预算下调一成，作为中间档试算，其他收支不变。")
+
+    _, preview, calls = setup_run(client, monkeypatch, model, SCOPE, "试算餐饮预算调整")
+    state = run(client, preview)
+    assert len(calls) == 6 and state["report"]["turns"][0]["answer"].startswith("假设餐饮")
+    assert "14.77" not in str(calls) and "147.65" not in str(calls)
+
+
+@pytest.mark.parametrize("as_tools", [False, True])
+def test_repeated_invalid_answer_keeps_verified_local_cards_only(ledger, monkeypatch, as_tools):
+    purchases(ledger)
+    client = TestClient(create_app(ledger.settings))
+    draft = "账本里实际下降了42.83%，可以确认。"
+
+    def model(body, n):
+        if n == 1:
+            return reply(("list_accounts", {}))
+        if n == 2:
+            return reply(("get_statistics", {"group": "month", "account": "Expenses:Food"}))
+        if n == 3:
+            key = json.loads(body["messages"][-1]["content"])["id"]
+            return reply(("simulate_budget", {"dataset": key, "reduction": "ten_percent"}))
+        if n <= 6:
+            return reply(("finish_answer", {"text": draft})) if as_tools else reply(text=draft)
+        previous = json.loads(body["messages"][1]["content"])["previous"][0]
+        assert "answer" not in previous
+        assert previous["findings"][0]["scenario"] == "ten_percent"
+        return reply(text="按这次模拟的科目，月末对照实际支出。")
+
+    data, preview, calls = setup_run(client, monkeypatch, model, SCOPE, "下调餐饮预算做个模拟")
+    state = run(client, preview)
+    assert state["phase"] == "ready" and len(calls) == 6
+    turn = state["report"]["turns"][0]
+    assert turn["local_only"] and "未通过核验" in turn["answer"]
+    assert not turn["blocks"] and turn["facts"][0]["value"] == "14.77"
+    assert draft not in str(state)
+    state = run(client, follow(client, data, state, "怎么核对？").json())
+    assert state["phase"] == "ready" and len(state["report"]["turns"]) == 2
+    assert all(s not in str(calls) for s in ("42.83", "14.77", "147.65", "simulated_net"))
+    saved = client.post(BASE + "/save", json={"ticket": state["ticket"], "title": "复核"}).json()
+    history = client.get(BASE + "/history/" + saved["id"]).json()["report"]
+    assert history["turns"][0] == turn
+
+
+def test_malformed_tool_call_cannot_be_ignored_by_local_fallback(ledger, monkeypatch):
+    purchases(ledger)
+    client = TestClient(create_app(ledger.settings))
+
+    def model(body, n):
+        if n == 1:
+            return reply(("get_statistics", {"group": "month", "account": "Expenses"}))
+        if n == 2:
+            key = json.loads(body["messages"][-1]["content"])["id"]
+            return reply(("purchase_size", {"dataset": key}))
+        if n == 3:
+            return reply(("finish_answer", {"other": "unrecognized"}))
+        return reply(text="平均值高于中位数。")
+
+    _, preview, calls = setup_run(client, monkeypatch, model, SCOPE, "每笔消费有何变化")
+    state = run(client, preview)
+    assert state["phase"] == "error" and len(calls) == 5
+    assert not state["report"]["turns"][0].get("local_only")
+    assert "unrecognized" not in str(calls)
