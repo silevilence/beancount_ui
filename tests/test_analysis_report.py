@@ -112,6 +112,112 @@ def demo_model(body, _):
     )
 
 
+def test_top_merchant_is_not_the_growth_leader(ledger):
+    from beancount_ui.analysis.queries import Book
+    from beancount_ui.analysis.scope import Scope
+    from beancount_ui.analysis.tools import Tools
+
+    populate(ledger)
+    tools = Tools(Book(ledger, Scope(**PERIOD, hide_merchant=True)))
+    tools.dispatch("list_accounts", {})
+    source = tools.dispatch("get_statistics", {"group": "merchant", "account": "Expenses:Food"})
+    for op in ("share", "contribution"):
+        tools.dispatch("calculate", {"dataset": source.data["id"], "operation": op})
+    with pytest.raises(ValueError, match="增量排名"):
+        tools.dispatch("finish_answer", {"text": "这家的支出增量在餐饮商户中排第一。"})
+    assert tools.dispatch("finish_answer", {"text": "这家商户占比最高。"}).phase == "ready"
+
+
+def test_month_followup_checks_claims_against_actual_high_and_low(ledger, monkeypatch):
+    populate(ledger)
+    client = TestClient(create_app(ledger.settings))
+
+    def model(body, n):
+        if n == 1:
+            return reply(("get_statistics", {"group": "month"}), ("finish_report", {}))
+        if n == 2:
+            facts = json.loads(body["messages"][-1]["content"])["verified"]
+            assert "2026-10" in facts and "收入最高" in facts and "结余最低" in facts
+            return reply(text="当月收入在授权范围内是各月最低。")
+        return reply(text="十月收入最高、支出最高，结余最低。")
+
+    data, preview, calls = setup_run(client, monkeypatch, model, PERIOD)
+    first = run(client, preview)
+    state = run(client, follow(client, data, first, "十月呢").json())
+    assert "收入最高" in state["report"]["turns"][-1]["answer"]
+    assert len(calls) == 3 and "9620.18" not in str(calls)
+
+
+def test_monthly_net_never_uses_expenses_alone(ledger):
+    from beancount_ui.analysis.queries import Book
+    from beancount_ui.analysis.scope import Scope
+    from beancount_ui.analysis.tools import Tools
+
+    populate(ledger)
+    tools = Tools(Book(ledger, Scope(**PERIOD)))
+    expenses = tools.dispatch("get_statistics", {"group": "month", "account": "Expenses"})
+    args = {"operation": "mean", "field": "net", "dataset": expenses.data["id"]}
+    assert "unavailable" in tools.dispatch("calculate", args).data
+    full = tools.dispatch("get_statistics", {"group": "month"})
+    assert "monthly_extremes" not in expenses.data
+    extremes = full.data["monthly_extremes"]
+    assert extremes["income"]["highest"] == "2026-10"
+    assert extremes["expenses"]["highest"] == extremes["net"]["lowest"] == "2026-10"
+    assert "9620.18" not in str(full.data)
+    with pytest.raises(ValueError, match="深度模式"):
+        tools.dispatch("finish_answer", {"text": "我没有商家明细权限。"})
+    fact = tools.dispatch("calculate", args).data
+    assert fact["dataset"] == full.data["id"]
+    assert fact["value"].startswith("{{m_")
+    assert tools.layout.findings[fact["id"]].value == "5804.56"
+
+
+@pytest.mark.parametrize("table", [False, True])
+def test_merchant_share_has_local_amount_and_deduplicated_total(ledger, monkeypatch, table):
+    populate(ledger)
+    client = TestClient(create_app(ledger.settings))
+
+    def model(body, n):
+        if n == 1:
+            return reply(("list_accounts", {}))
+        if n == 2:
+            return reply(
+                *[
+                    ("get_statistics", {"group": group, "account": "Expenses:Food"})
+                    for group in ("month", "merchant")
+                ]
+            )
+        if n == 3:
+            month, merchant = [json.loads(m["content"])["id"] for m in body["messages"][-2:]]
+            return reply(
+                ("calculate", {"operation": "share", "dataset": merchant}),
+                ("calculate", {"operation": "sum", "dataset": month}),
+                ("calculate", {"operation": "sum", "dataset": merchant}),
+            )
+        if n == 4:
+            if table:
+                dataset = json.loads(body["messages"][-1]["content"])["dataset"]
+                return reply(("add_table", {"dataset": dataset}), ("finish_report", {}))
+            return reply(("finish_answer", {"text": "最高商家合计与占比见下方。"}))
+        return reply(text="可先记录每餐内容。")
+
+    data, preview, calls = setup_run(client, monkeypatch, model, PERIOD | {"hide_merchant": True})
+    first = run(client, preview)
+    turn = first["report"]["turns"][0]
+    if table:
+        assert [b["kind"] for b in turn["blocks"]] == ["table", "section"]
+        facts = [turn["blocks"][1]["finding"]]
+    else:
+        facts = turn["facts"]
+        assert [f["operation"] for f in facts] == ["share", "sum"]
+        assert facts[1]["value"] == "9354.70"
+    assert facts[0]["top_amount"] == "8826.90" and facts[0]["value"] == "94.36"
+    assert facts[0]["labels"][0].startswith("商家_")
+    assert run(client, follow(client, data, first, "给个建议").json())["phase"] == "ready"
+    for marker in ("8826.90", "94.36", "9354.70", "南巷食堂", "top_amount"):
+        assert marker not in str(calls)
+
+
 def test_six_month_report_and_followup_match_bql_and_statistics(ledger, monkeypatch):
     populate(ledger)
     reference = statistics(ledger, date(2026, 6, 1), date(2026, 11, 30), "month", "CNY")

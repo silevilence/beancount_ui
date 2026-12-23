@@ -153,7 +153,7 @@ export function SettingsDialog({
       )}
       {hasReport && !unchanged && (
         <Notice tone="warn">
-          修改权限或范围将结束当前会话。尚未保存的报告会从页面移除。
+          修改权限或范围将结束当前会话。尚未保存的对话和报告会从页面移除。
         </Notice>
       )}
       <p>
@@ -208,7 +208,7 @@ export function PreviewDialog({
       <pre>{preview.question}</pre>
       <p>
         {scope.protect
-          ? "请核对遮蔽后的内容。受保护数字不会参与问题中的自定义比较，日期以所选范围为准。"
+          ? "请核对月份和遮蔽后的内容。范围内可确定的月份会保留，隐藏的金额无法用作比较条件。"
           : "确认后将发送真实金额与精确比例。"}
       </p>
       <h3>后续工具返回示例</h3>

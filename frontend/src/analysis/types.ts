@@ -69,6 +69,8 @@ export interface Step {
   ok: boolean;
 }
 export interface ReportTurn {
+  answer?: string;
+  facts?: Array<Finding & { month: string; account: string; merchant: string }>;
   blocks: Block[];
   sources: Record<string, Source>;
   question: string;
@@ -119,6 +121,8 @@ export interface Comparison {
   contribution: string | null;
 }
 export interface Finding {
+  top_amount?: string | null;
+  top_currency?: string;
   operation: string;
   observation: string;
   field: Field;

@@ -315,6 +315,223 @@ def follow(client, data, parent, question="再计算支出总额", **changes):
     )
 
 
+def test_advice_report_advice_and_saved_history(client, monkeypatch):
+    advice = "先标出不常用的订阅，再决定哪些可以暂停。"
+    followup = "建议从刚才标出的订阅开始，先关闭自动续费。"
+
+    def model(body, n):
+        if n == 1:
+            assert "finish_answer" in {t["function"]["name"] for t in body["tools"]}
+            return reply(text=advice)
+        if n == 2:
+            prior = json.loads(body["messages"][-1]["content"])["previous"][0]
+            assert prior["answer"] == advice.replace("，", ",")
+            return reply(("get_statistics", {"group": "month"}))
+        if n == 3:
+            key = json.loads(body["messages"][-1]["content"])["id"]
+            return reply(("add_chart", {"dataset": key, "chart": "line"}), ("finish_report", {}))
+        return reply(("finish_answer", {"text": followup}))
+
+    data, preview, calls = setup_run(client, monkeypatch, model, question="怎么节省开支？")
+    first = run(client, preview)
+    answer = first["report"]["turns"][0]
+    assert answer["answer"] == advice and not answer["blocks"] and not answer["warnings"]
+    second = run(client, follow(client, data, first, "画张收支趋势图").json())
+    third = run(client, follow(client, data, second, "具体怎么做？").json())
+    turns = third["report"]["turns"]
+    assert turns[:2] == second["report"]["turns"]
+    assert turns[1]["blocks"][0]["kind"] == "line"
+    assert turns[2]["answer"] == followup and not turns[2]["blocks"]
+    assert len(calls) == 4
+    saved = client.post(BASE + "/save", json={"ticket": third["ticket"], "title": "建议"}).json()
+    assert client.get(BASE + "/history/" + saved["id"]).json()["report"]["turns"] == turns
+
+
+@pytest.mark.parametrize("query", [True, False])
+def test_followup_text_beside_finish_without_layout_does_not_create_table(
+    client, monkeypatch, query
+):
+    advice = "先把八月的大额支出分成偶发和每月都会发生的两组，再看哪一组值得调整。"
+
+    def model(body, n):
+        if n == 1:
+            return reply(("get_statistics", {"group": "month"}), ("finish_report", {}))
+        if n == 2 and query:
+            return reply(("get_statistics", {"group": "month"}), text="中间消息")
+        return reply(("finish_report", {}), text=advice)
+
+    data, preview, calls = setup_run(client, monkeypatch, model, question="八月结余为什么偏低")
+    first = run(client, preview)
+    state = run(client, follow(client, data, first, "给点建议").json())
+    turn = state["report"]["turns"][-1]
+    assert turn["answer"] == advice and turn["blocks"] == []
+    assert "中间消息" not in str(state) and "中间消息" not in str(calls)
+
+
+def test_direct_answer_retries_without_unverified_figures(client, monkeypatch):
+    def model(body, n):
+        if n == 1:
+            return reply(text="支出 12345.67 元")
+        if n == 2:
+            return reply(("finish_answer", {"text": "消费翻倍，已达{{m_fake}}元"}))
+        return reply(("finish_answer", {"text": "1. 核对八月的账单。\n2. 试记 7 天再复盘。"}))
+
+    _, preview, calls = setup_run(client, monkeypatch, model)
+    state = run(client, preview)
+    assert len(calls) == 3
+    assert "试记 7 天" in state["report"]["turns"][0]["answer"]
+    for secret in ("12345.67", "m_fake", "消费翻倍"):
+        assert secret not in str(calls) and secret not in str(state)
+
+
+def test_protected_month_answer_keeps_verified_facts_local(client, monkeypatch):
+    def model(body, n):
+        last = json.loads(body["messages"][-1]["content"])
+        if n == 1:
+            assert last["question"] == "2026-09支出有〔数字〕元吗?"
+            return reply(("get_statistics", {"group": "account", "month": "2026-09"}))
+        if n == 2:
+            return reply(("calculate", {"dataset": last["id"], "operation": "sum"}))
+        if n == 3:
+            return reply(text="九月支出合计见下方。建议先核对餐饮。")
+        prior = last["previous"][0]
+        assert prior["answer"].startswith("2026-09")
+        assert prior["sources"][0]["month"] == "2026-09"
+        assert prior["findings"][0]["value"].startswith("{{m_")
+        return reply(("add_table", {"dataset": prior["sources"][0]["id"]}), ("finish_report", {}))
+
+    data, preview, calls = setup_run(
+        client, monkeypatch, model, question="九月份支出有2,345.67元吗？"
+    )
+    first = run(client, preview)
+    turn = first["report"]["turns"][0]
+    assert turn["facts"][0]["value"] == "25.50" and not turn["blocks"]
+    second = run(client, follow(client, data, first, "用表格展开").json())
+    assert second["report"]["turns"][1]["blocks"][0]["kind"] == "table"
+    assert "25.50" not in str(calls) and "2,345.67" not in str(calls)
+
+
+def test_protected_months_are_bounded_and_unambiguous(ledger):
+    from beancount_ui.analysis.privacy import Visibility
+    from beancount_ui.analysis.queries import Book
+    from beancount_ui.analysis.scope import Scope
+
+    view = Visibility(Book(ledger, Scope(**SCOPE)))
+    for month in ("八月", "8月份", "０８月", "2026年八月", "2026年 8 月", "2026-08"):
+        assert view.question(month + "支出") == "2026-08支出"
+    assert view.question("比较八月，九月") == "比较2026-08,2026-09"
+    for amount in ("25.8月", "108月", "壹佰八月", "¥8月", "2,008月"):
+        assert "2026" not in view.question(amount)
+    assert "超出" in view.question("2025年8月")
+    across = Visibility(Book(ledger, Scope(**(SCOPE | {"start": "2025-09-01"}))))
+    assert "歧义" in across.question("九月")
+    assert across.question("八月") == "2026-08"
+    assert across.question("2025年9月") == "2025-09"
+
+
+def test_protected_instructions_preserve_language_but_not_amounts(client, monkeypatch):
+    question = "查一下哪一类有一次性消费，给我一个办法、一句待办和2条建议。"
+    _, preview, _ = setup_run(
+        client,
+        monkeypatch,
+        lambda *_: reply(text="先检查网购这一块。"),
+        question=question + "一块钱、壹万元、1.2条、五十一元、123,456.78元、负一千元、百分之一。",
+    )
+    assert preview["question"].startswith(
+        "查一下哪一类有一次性消费,给我一个办法、一句待办和两条建议。"
+    )
+    for leak in ("一块钱", "壹万", ".两条", "五十一", "456", "一千", "百分之一"):
+        assert leak not in preview["question"]
+    assert "负〔数字〕" not in preview["question"]
+    assert run(client, preview)["report"]["turns"][0]["answer"] == "先检查网购这一块。"
+
+
+@pytest.mark.parametrize(
+    "unsupported",
+    [
+        "这家占比最高，说明你每顿都在这里吃，消费频率很高。",
+        "如果外食和买菜差不多，那就是食材本身在涨。",
+        "如果单价一致，说明食品花费高只是因为吃得多。",
+        "具体占比见下方计算结果。",
+        "本地算出的比例并不等于你记的那个百分比。",
+        "从全年情况来看，十月结余最低。",
+        "餐饮没有趋势性上涨。",
+        "收入端没有对应的增加。",
+        "当月收入不高，压低了结余。",
+        "这个月的最高项也是全期占比最高的类别。",
+        "餐饮明细里有几笔退款记录。",
+        "由于你看不到具体数字，请确认。",
+        "一、先记账。\n二、再换店。",
+        "这个月即十一月，下个月是十二月。",
+        "下个月 (2026-12) 再看看。",
+        "如果少数几家占大头，就是大额偶发。",
+        "这家商户的合计已经在下方给出。",
+    ],
+)
+def test_answer_guard_retries_without_replaying_claim(client, monkeypatch, unsupported):
+    from datetime import date
+
+    monkeypatch.setattr("beancount_ui.analysis.queries.current_day", lambda: date(2026, 12, 23))
+
+    def model(body, n):
+        text = unsupported if n == 1 else "记录每次点餐的内容，不能只凭占比判断消费频率。"
+        return reply(("finish_answer", {"text": text}))
+
+    _, preview, calls = setup_run(client, monkeypatch, model, question="下个月只给我一个办法")
+    state = run(client, preview)
+    assert len(calls) == 2 and unsupported not in str(calls[-1])
+    assert state["report"]["turns"][0]["answer"].startswith("记录每次")
+
+
+def test_month_followup_and_net_scope(client, monkeypatch):
+    def model(body, n):
+        if n == 4:
+            return reply(text="请核对当月餐饮账单。")
+        last = json.loads(body["messages"][-1]["content"])
+        if n == 1:
+            return reply(text="可以先从餐饮入手。")
+        if n == 2:
+            assert last["focus_month"] == "2026-09"
+            return reply(("get_statistics", {"group": "merchant", "account": "Expenses"}))
+        if n == 3:
+            assert last["month"] == "2026-09"
+            return reply(
+                ("calculate", {"dataset": last["id"], "operation": "mean", "field": "net"})
+            )
+
+    data, preview, calls = setup_run(client, monkeypatch, model, SCOPE | {"mode": "deep"}, "九月呢")
+    first = run(client, preview)
+    second = run(client, follow(client, data, first, "针对刚才这个月给个建议").json())
+    turn = second["report"]["turns"][-1]
+    assert not turn["facts"] and not turn["steps"][-1]["ok"]
+    assert "结余需同时包含收支" in str(calls[-1])
+
+
+def test_one_sentence_retry_and_money_word_boundary(client, monkeypatch):
+    def model(body, n):
+        if n == 1:
+            return reply(text="先记一块钱。")
+        return reply(
+            ("finish_answer", {"text": "先记账。再核对。" if n == 2 else "先记账，周末再核对。"})
+        )
+
+    _, preview, calls = setup_run(client, monkeypatch, model, question="改成一句待办")
+    answer = run(client, preview)["report"]["turns"][0]["answer"]
+    assert answer == "先记账，周末再核对。" and len(calls) == 3
+    assert "一块钱" not in str(calls)
+
+
+def test_calendar_is_independent_of_data_end_and_handles_new_year(client, monkeypatch):
+    from datetime import date
+
+    monkeypatch.setattr("beancount_ui.analysis.queries.current_day", lambda: date(2026, 12, 23))
+    _, preview, _ = setup_run(client, monkeypatch, lambda *_: reply(text="下个月是2027年1月。"))
+    scope = json.loads(preview["request"]["messages"][-1]["content"])["scope"]
+    assert scope["end"] == SCOPE["end"]
+    assert scope["current_month"] == "2026-12" and scope["next_month"] == "2027-01"
+    assert run(client, preview)["phase"] == "ready"
+
+
 def test_followup_uses_authorized_references_but_never_replays_report(client, ledger, monkeypatch):
     def model(body, n):
         if n == 1:

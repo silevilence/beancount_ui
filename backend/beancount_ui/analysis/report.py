@@ -7,9 +7,10 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict
 
 from ..statistics import totals
+from .answers import calendar_months, check_answer, check_evidence
 from .calculations import Finding
 from .privacy import Visibility
-from .queries import TIME, Dataset
+from .queries import TIME, Dataset, Query
 
 
 class Table(BaseModel):
@@ -59,6 +60,13 @@ def supported(chart: Chart, data: Dataset):
     return min(values) >= 0 and sum(values) > 0
 
 
+def local_conditions(view: Visibility, spec: Query):
+    conditions = spec.model_dump()
+    if spec.merchant and view.scope.hide_merchant:
+        conditions["merchant"] = view.name("merchant", spec.merchant)
+    return conditions
+
+
 def source(view: Visibility, data: Dataset):
     """Local, snapshot-bound data for display, verification and explicit saves."""
     spec = data.spec
@@ -76,9 +84,6 @@ def source(view: Visibility, data: Dataset):
             item.pop("narration", None)
         return item
 
-    conditions = spec.model_dump()
-    if spec.merchant and scope.hide_merchant:
-        conditions["merchant"] = view.name("merchant", spec.merchant)
     total = None
     if rows and not data.truncated:
         total = totals(
@@ -91,7 +96,7 @@ def source(view: Visibility, data: Dataset):
         details = [local_row(e.detail()) for e in entries[:100]]
         more = len(entries) > 100
     return {
-        "spec": conditions,
+        "spec": local_conditions(view, spec),
         "query": data.query,
         "truncated": data.truncated,
         "rows": [local_row(row) for row in rows],
@@ -103,6 +108,8 @@ def source(view: Visibility, data: Dataset):
 
 def local_finding(view: Visibility, finding: Finding):
     item = asdict(finding)
+    if finding.top_amount is not None:
+        item["top_currency"] = view.scope.currency
     if finding.group == "merchant" and view.scope.hide_merchant:
         item["labels"] = [view.name("merchant", label) for label in finding.labels]
         item["fastest_growth"] = [view.name("merchant", label) for label in finding.fastest_growth]
@@ -112,8 +119,11 @@ def local_finding(view: Visibility, finding: Finding):
 
 
 class Layout:
-    def __init__(self, view: Visibility):
+    def __init__(self, view: Visibility, question: str = ""):
         self.view = view
+        self.question = question
+        self.calendar = calendar_months(view.book.today)
+        self.answer = ""
         self.datasets: dict[str, Dataset] = {}
         self.findings: dict[str, Finding] = {}
         self.prior: set[str] = set()
@@ -133,8 +143,32 @@ class Layout:
     @property
     def has_results(self):
         return bool(
-            self.blocks or self.datasets.keys() - self.prior or self.findings.keys() - self.prior
+            self.answer
+            or self.blocks
+            or self.datasets.keys() - self.prior
+            or self.findings.keys() - self.prior
         )
+
+    def answer_directly(self, text: str):
+        # Prose is an interpretation, never a source of monetary values. Render
+        # calculated figures separately so the model cannot relabel a token.
+        text = text.strip()
+        if not text or len(text) > 4000 or self.blocks:
+            raise ValueError("直接回答需要简短正文，已有图表请完成报告")
+        current = [
+            f for f in self.findings.values() if f.id not in self.prior and f.value is not None
+        ]
+        merchant_amount = any(
+            (f.group == "merchant" and (f.operation == "max" or f.top_amount is not None))
+            or (f.operation == "sum" and self.datasets[f.dataset].spec.merchant)
+            for f in current
+        )
+        has_share = any(f.top_amount is not None for f in current)
+        check_evidence(text, self.findings.values(), self.datasets, self.view, self.question)
+        check_answer(
+            text, self.question, self.calendar, merchant_amount, has_share, self.view.scope.protect
+        )
+        self.answer = text
 
     def add(self, name, args):
         if name == "add_section":
@@ -172,6 +206,36 @@ class Layout:
     def build(self, question, steps):
         blocks = list(self.blocks)
         warnings = list(self.warnings)
+        if self.answer:
+            facts = []
+            sums = set()
+            for key, finding in self.findings.items():
+                if key in self.prior:
+                    continue
+                data = self.datasets[finding.dataset]
+                if finding.operation == "sum" and finding.value is not None:
+                    # Grouping the same postings by month or merchant does not change a sum.
+                    spec = data.spec
+                    identity = (finding.field, spec.account, spec.merchant, spec.month, data.query)
+                    if identity in sums:
+                        continue
+                    sums.add(identity)
+                fact = local_finding(self.view, finding)
+                fact["rows"] = []
+                fact.update(local_conditions(self.view, data.spec))
+                facts.append(fact)
+            if any(not step["ok"] and step["label"] != "直接回答" for step in steps):
+                warnings.append("部分查询或工具请求未通过校验，回答可能不完整。")
+            return {
+                "question": question,
+                "steps": steps.copy(),
+                "answer": self.answer,
+                "facts": facts,
+                "blocks": [],
+                "sources": {},
+                "empty": False,
+                "warnings": warnings,
+            }
         if any(not step["ok"] for step in steps):
             warnings.append("部分工具请求未通过校验，报告只使用核实过的数据。")
         if not blocks:
@@ -191,6 +255,19 @@ class Layout:
                 for f in self.findings.values()
                 if f.id not in self.prior
             )
+        # A table alone does not include the locally computed share. Keep it
+        # with the report even when the model omitted the corresponding section.
+        shown = {b["finding"]["id"] for b in blocks if b["kind"] == "section"}
+        for f in self.findings.values():
+            if f.id not in self.prior and f.id not in shown and f.top_amount is not None:
+                blocks.append(
+                    {
+                        "kind": "section",
+                        "dataset": f.dataset,
+                        "finding": local_finding(self.view, f),
+                        "advice": "",
+                    }
+                )
         sources = {
             key: source(self.view, self.datasets[key])
             for key in dict.fromkeys(b["dataset"] for b in blocks)

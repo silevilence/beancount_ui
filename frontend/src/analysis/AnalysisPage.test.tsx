@@ -168,6 +168,79 @@ const savedReport = {
     },
   ],
 };
+it("直接回答、生成报告、追问建议交替进行，保存后能重看对话和本地计算", async () => {
+  const first = {
+    ...savedReport.turns[0],
+    question: "九月支出多少？",
+    answer: "建议先核对餐饮。\n再查订阅。",
+    steps: [],
+    empty: false,
+    facts: [
+      {
+        month: "2026-09",
+        operation: "sum",
+        field: "expenses",
+        value: "25.50",
+        unit: "CNY",
+        labels: [],
+      },
+    ],
+  };
+  const last = {
+    ...first,
+    question: "怎么做？",
+    facts: [],
+    answer: "先关掉闲置订阅的自动续费。",
+  };
+  const turns = [first, savedReport.turns[0], last];
+  const info = {
+    id: "r1",
+    title: "我的建议",
+    saved_at: "2026-12-23T03:30:00Z",
+  };
+  let round = 0;
+  mount((path, data) => {
+    if (path === "preview")
+      return ok({ ...preview, ticket: "session" + ++round });
+    if (path === "step")
+      return ok({
+        ...preview,
+        ...data,
+        sequence: 1,
+        phase: "ready",
+        steps: [],
+        report: { ...savedReport, turns: turns.slice(0, round) },
+      });
+    if (path === "history") return ok([info]);
+    if (path === "r1")
+      return ok({ ...info, report: { ...savedReport, turns } });
+    return ok({});
+  });
+  await screen.findByText("金额保护已开启");
+  await ask(first.question);
+  click("确认发送");
+  await screen.findByText("保存对话");
+  expect(screen.getByRole("log")).toHaveTextContent("25.50");
+  expect(screen.queryByText("查看报告")).toBeNull();
+  expect(screen.queryByText(/所选范围没有/)).toBeNull();
+  await ask("画图");
+  click("确认发送");
+  const title = await screen.findByText("近半年收支分析");
+  const workspace = title.closest(".ar-workspace");
+  expect(workspace).toHaveAttribute("data-view", "report");
+  await ask(last.question);
+  click("确认发送");
+  await screen.findByText(last.answer);
+  expect(workspace).toHaveAttribute("data-view", "chat");
+  expect(title).toBeInTheDocument();
+  expect(screen.getByRole("log")).toHaveTextContent(last.answer);
+  expect(screen.queryByText(/追问 .*怎么做/)).toBeNull();
+  click("历史报告");
+  fireEvent.click(await screen.findByText(info.title));
+  const archive = await screen.findByLabelText("已保存的分析报告");
+  expect(archive).toHaveTextContent(last.answer);
+  expect(archive).toHaveTextContent("25.50");
+});
 it("每次追问都预览，权限不足或失败保留原报告，成功后追加章节", async () => {
   const previews: any[] = [];
   mount((path, data) => {

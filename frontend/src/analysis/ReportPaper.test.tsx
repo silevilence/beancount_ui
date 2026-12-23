@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
-import { ReportPaper, summary } from "./ReportPaper";
+import { DirectAnswer, ReportPaper, summary } from "./ReportPaper";
 import { Chart, Metrics } from "./Charts";
 import type { Report, Source } from "./types";
 
@@ -79,6 +79,40 @@ it("多图同屏展示，键盘聚焦和表格保留完整精度，来源使用�
   expect(fetcher).not.toHaveBeenCalled();
 });
 
+it("对话和报告在同一行标明最高商家、单店金额和占比，兼容旧版占比", () => {
+  const fact = {
+    operation: "share",
+    field: "expenses" as const,
+    unit: "%",
+    value: "94.36",
+    labels: ["商家_abc"],
+    observation: "最高项占比",
+    rows: [],
+    month: "",
+    merchant: "",
+    account: "Expenses:Food",
+    top_amount: "8826.90",
+    top_currency: "CNY",
+  };
+  const turn = { ...report.turns[0], answer: "见本地计算。", facts: [fact] };
+  render(<DirectAnswer turn={turn} />);
+  expect(screen.getByText(/商家_abc/)).toHaveTextContent(/8,826.90.*94.36%/);
+  const section = {
+    kind: "section" as const,
+    dataset: "a",
+    finding: fact,
+    advice: "",
+  };
+  expect(summary({ ...turn, blocks: [section] })).toMatch(
+    /商家_abc.*8,826.90.*94.36%/,
+  );
+  expect(
+    summary({
+      ...turn,
+      blocks: [{ ...section, finding: { ...fact, top_amount: null } }],
+    }),
+  ).toContain("94.36%");
+});
 it("构成图可选分组和返回合计", () => {
   render(<ReportPaper report={report} revision={report.revision} />);
   const pie = within(screen.getByRole("region", { name: "支出构成" }));

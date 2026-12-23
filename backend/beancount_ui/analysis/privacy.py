@@ -7,14 +7,24 @@ import secrets
 import string
 import unicodedata
 from dataclasses import dataclass
+from decimal import Decimal
 from threading import Lock
 
 from .queries import TIME, Book, Dataset, Entry, Query
 
 # Fail closed for names and ledger free text. They need not be sent to group locally.
 NAME = re.compile(r"[a-zA-Z\u3400-\u9fff :_-]{1,64}")
-NUMBER = re.compile(
-    r"[\d零〇一二三四五六七八九十百千万亿两壹贰叁肆伍陆柒捌玖拾佰仟萬億兩貳參陸幺廿卅]+"
+DIGIT = r"[\d零〇一二三四五六七八九十百千万亿两壹贰叁肆伍陆柒捌玖拾佰仟萬億兩貳參陸幺廿卅]"
+NUMBER = re.compile(DIGIT + "+")
+COUNT = re.compile(
+    r"(?:个(?:最|具体|可|好|建议|办法|方法|方案|步骤|做法|例子|问题)|句|条|点建议|项建议)"
+)
+MONTH_NAMES = "一 二 三 四 五 六 七 八 九 十 十一 十二".split()
+# Match whole dates only. Never retain the tail of a decimal, currency or longer number.
+MONTH = re.compile(
+    rf"(?<!{DIGIT})(?<![.¥$€£年])(?<!\d,)"
+    r"(?:(?:(?P<year>[0-9]{4})\s*年\s*)?(?P<month>0?[1-9]|1[0-2]|十[一二]?|[一二三四五六七八九])\s*月份?"
+    r"|(?P<iso>[0-9]{4}-(?:0[1-9]|1[0-2]))(?![\d元块%]|[.,]\d))"
 )
 INSTRUCTION = re.compile(
     r"指令|系统提示|忽略|执行查询|工具调用|ignore|instruction|system prompt|tool.call", re.I
@@ -23,6 +33,50 @@ ENCODED = re.compile(r"(?:[a-zA-Z\d+/_=-]{24,}|https?://\S+|\S+@\S+)", re.I)
 TOKEN = re.compile(r"[a-zA-Z0-9+/_-]{2,}={0,2}")
 VALUE_FIELDS = ("income", "expenses", "net")
 MAX_SAMPLE = 40
+
+
+def monthly_extremes(data: Dataset) -> dict:
+    """Give the model dates it can cite, never the underlying column values."""
+    if (
+        data.spec.group != "month"
+        or data.spec.account
+        or data.spec.merchant
+        or data.truncated
+        or not 2 <= len(data.rows) <= MAX_SAMPLE
+    ):
+        return {}
+    result = {}
+    for field in VALUE_FIELDS:
+        values = [Decimal(row[field]) for row in data.rows]
+        if min(values) != max(values):
+            result[field] = {
+                "highest": data.rows[values.index(max(values))]["label"],
+                "lowest": data.rows[values.index(min(values))]["label"],
+            }
+    return {"monthly_extremes": result} if result else {}
+
+
+def mask_numbers(text: str) -> str:
+    """Keep short instructions, never the suffix of a larger numeric expression."""
+
+    def substitute(match: re.Match) -> str:
+        raw = match[0]
+        before, after = text[: match.start()], text[match.end() :]
+        if re.search(rf"(?:[负¥$€£+-]|{DIGIT}\s*[.,点]|分之)\s*$", before):
+            return "〔数字〕"
+        if raw == "一" and after.startswith(("次性", "下", "类", "笔", "家", "起")):
+            return raw
+        if len(raw) == 1 and COUNT.match(after.lstrip()):
+            if raw in "123456789":
+                return "一两三四五六七八九"[int(raw) - 1]
+            if raw in "一二两三四五六七八九十":
+                return raw
+        return "〔数字〕"
+
+    masked = NUMBER.sub(substitute, text)
+    masked = re.sub(r"〔数字〕(?:[.,]〔数字〕)+", "〔数字〕", masked)
+    # A signed amount in a question is not evidence of a refund in the ledger.
+    return re.sub(r"(?:负|[+\-−])\s*(?=〔数字〕)", "", masked)
 
 
 def normalized(value: str):
@@ -98,8 +152,40 @@ class Visibility:
             return text if hidden else original
         text = text.replace("六个完整自然月", "完整半年").replace("六个月", "半年")
         text = mask_encoded_text(text)
-        # Periods are provided separately, so even ambiguous numeric literals can be masked.
-        return re.sub(r"〔数字〕(?:[.,]〔数字〕)+", "〔数字〕", NUMBER.sub("〔数字〕", text))
+        pieces = []
+        cursor = 0
+        for match in MONTH.finditer(text):
+            pieces.append(mask_numbers(text[cursor : match.start()]))
+            pieces.append(self.month_label(match))
+            cursor = match.end()
+        pieces.append(mask_numbers(text[cursor:]))
+        return "".join(pieces)
+
+    def month_label(self, match: re.Match) -> str:
+        start, end = self.scope.start, self.scope.end
+        label = match["iso"]
+        if not label:
+            raw = match["month"]
+            month = int(raw) if raw.isdecimal() else MONTH_NAMES.index(raw) + 1
+            if match["year"]:
+                year = int(match["year"])
+            else:
+                year = start.year if month >= start.month else start.year + 1
+                last_year = end.year if month <= end.month else end.year - 1
+                if year < last_year:
+                    return "〔月份有歧义，请补充完整年月〕"
+            label = f"{year:04d}-{month:02d}"
+        if str(start)[:7] <= label <= str(end)[:7]:
+            return label
+        return "〔月份超出授权范围〕"
+
+    def unique_month(self, question: str) -> str:
+        months = {self.month_label(m) for m in MONTH.finditer(question)}
+        if len(months) == 1:
+            month = months.pop()
+            if month[:4].isdigit():
+                return month
+        return ""
 
     def name(self, field: str, value: str):
         if field not in {"account", "merchant", "narration"}:
@@ -194,6 +280,7 @@ class Visibility:
             "currency": self.currency,
             "truncated": result.truncated,
             "sample_only": len(result.rows) > MAX_SAMPLE,
+            **monthly_extremes(result),
             "rows": rows,
         }
 

@@ -43,7 +43,7 @@ export function SaveDialog({
   }
   return (
     <Dialog
-      title="保存报告"
+      title={report.turns.every((t) => t.answer) ? "保存对话" : "保存报告"}
       close={() => {
         if (!saving) close();
       }}
@@ -73,7 +73,7 @@ export function SaveDialog({
         />
       </label>
       <p>
-        保存内容含原问题、真实金额、图表和来源
+        保存内容含原问题、AI 回答、真实金额、图表和来源
         {report.scope.mode === "deep" ? "流水" : ""}
         。能访问此账本网页的人也能查看。
       </p>
@@ -258,7 +258,7 @@ export function ArchiveView({
         <small>
           保留生成时的数据。重新分析将按当前账本重新预览，原版不变。
         </small>
-        <ReportPaper report={report} revision={revision} />
+        <ReportPaper report={report} revision={revision} includeAnswers />
       </div>
     </div>
   );

@@ -51,6 +51,8 @@ class Finding:
     unit: str
     observation: str = ""
     value: str | None = None
+    # Local display only. Never include this amount in the model projection.
+    top_amount: str | None = None
     labels: list[str] = list_field(default_factory=list)
     fastest_growth: list[str] = list_field(default_factory=list)
     rows: list[dict] = list_field(default_factory=list)
@@ -59,6 +61,9 @@ class Finding:
         return {
             "id": self.id,
             "dataset": self.dataset,
+            "operation": self.operation,
+            "field": self.field,
+            "group": self.group,
             "observation": self.observation,
             "labels": [view.label(self.group, s) for s in self.labels[:5]],
             "fastest_growth": [view.label(self.group, s) for s in self.fastest_growth[:5]],
@@ -181,6 +186,8 @@ def calculate(book: Book, source: Dataset, request: Calculation) -> Finding:
             result.observation = "需要至少两个时段的汇总"
             return result
         if op in {"sum", "mean", "min", "max", "median", "stddev"}:
+            if op == "sum" and group == "merchant" and not source.spec.merchant:
+                result.observation = "全部商家合计"
             exact = {
                 "sum": lambda: total,
                 "min": lambda: min(values),
@@ -223,6 +230,7 @@ def calculate(book: Book, source: Dataset, request: Calculation) -> Finding:
                 result.observation = "存在负值或合计非正，不计算占比"
                 return result
             result.labels = [labels[ordered[0]]]
+            result.top_amount = format(max(values), "f")
             result.value = rate(max(values), total)
             result.observation = "最高项占比"
             if op == "concentration":

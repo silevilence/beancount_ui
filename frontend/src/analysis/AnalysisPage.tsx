@@ -14,7 +14,7 @@ import {
 } from "./types";
 import { ArchiveView, SaveDialog, HistoryDialog } from "./History";
 import { useAnalysis } from "./useAnalysis";
-import { ReportPaper, summary } from "./ReportPaper";
+import { DirectAnswer, ReportPaper, summary } from "./ReportPaper";
 import "./analysis.css";
 
 const prompts = [
@@ -34,7 +34,11 @@ function Progress({
   turn?: ReportTurn;
 }) {
   const compact =
-    !!turn && steps.length > 5 && steps.every((step) => step.ok) && !turn.empty;
+    !!turn &&
+    !turn.answer &&
+    steps.length > 5 &&
+    steps.every((step) => step.ok) &&
+    !turn.empty;
   const overview: string[] = [];
   if (compact) {
     const kinds = Array.from(
@@ -49,7 +53,7 @@ function Progress({
   }
   return (
     <div className="ar-steps">
-      <details open={!compact}>
+      <details open={!compact && !turn?.answer}>
         <summary>
           <Icon name="spark" />
           {busy ? "正在分析" : finished ? "分析完成" : "执行记录"}
@@ -97,7 +101,7 @@ export default function AnalysisPage({
     "settings" | "requests" | "save" | "history"
   >();
   const [archive, setArchive] = useState<Archive>();
-  const state = useAnalysis(() => setMode("report"));
+  const state = useAnalysis((direct) => setMode(direct ? "chat" : "report"));
   const {
     options,
     scope,
@@ -118,12 +122,14 @@ export default function AnalysisPage({
   const running = busy === "running";
   const submit = ready && !busy && !!question.trim();
   const finished = !!report && !state.partial;
+  const chatOnly = !!report && report.turns.every((t) => t.answer);
+  const direct = !!report?.turns.at(-1)?.answer;
   const suggestions = finished
     ? [
         scope?.mode === "deep"
           ? "餐饮增长主要来自哪些商家？"
           : "哪些分类对支出增长贡献最大？",
-        "哪几个月的结余偏低？",
+        direct ? "把这些结果整理成报告" : "根据上面的发现，给我一些具体建议",
       ]
     : prompts;
   useEffect(() => {
@@ -133,20 +139,32 @@ export default function AnalysisPage({
   }, [options, mode, archive]);
   useEffect(() => {
     const el = thread.current;
-    if (el) el.scrollTop = el.scrollHeight;
-  }, [steps, notice, error, report]);
+    if (!el) return;
+    const answer =
+      direct &&
+      !state.sent &&
+      !notice &&
+      !error &&
+      el.querySelector<HTMLElement>(".ar-answer:last-of-type");
+    el.scrollTop = answer
+      ? el.scrollTop +
+        answer.getBoundingClientRect().top -
+        el.getBoundingClientRect().top -
+        16
+      : el.scrollHeight;
+  }, [steps, notice, error, report, state.sent, direct]);
   useEffect(() => {
     const el = paper.current;
-    if (!el || !report) return;
+    if (!el || !report || direct) return;
     const last = el.querySelector<HTMLElement>(".ar-turn:last-of-type");
     el.scrollTop =
-      report.turns.length > 1 && last
+      report.turns.filter((turn) => !turn.answer).length > 1 && last
         ? el.scrollTop +
           last.getBoundingClientRect().top -
           el.getBoundingClientRect().top -
           16
         : 0;
-  }, [report]);
+  }, [report, direct]);
   const edit = () => setDialog("settings");
   const close = () => setDialog(undefined);
   function fill(value: string) {
@@ -226,24 +244,39 @@ export default function AnalysisPage({
         )
       ) : (
         <>
-          <div className="ar-mobile">
-            <Segmented
-              label="分析工作区"
-              options={[
-                { value: "chat", label: "分析对话" },
-                { value: "report", label: "分析报告" },
-              ]}
-              value={mode}
-              onChange={setMode}
-            />
-          </div>
-          <div className="ar-workspace" data-view={mode}>
+          {!chatOnly && (
+            <div className="ar-mobile">
+              <Segmented
+                label="分析工作区"
+                options={[
+                  { value: "chat", label: "分析对话" },
+                  { value: "report", label: "分析报告" },
+                ]}
+                value={mode}
+                onChange={setMode}
+              />
+            </div>
+          )}
+          <div
+            className={chatOnly ? "ar-workspace ar-chat-only" : "ar-workspace"}
+            data-view={mode}
+          >
             <aside className="ar-assistant">
               <div className="ar-row">
                 <h2>
                   <Icon name="spark" />
                   分析助手
                 </h2>
+                {chatOnly && (
+                  <button
+                    className="ar-quiet ar-save-chat"
+                    disabled={!!busy || !!state.saved}
+                    onClick={() => setDialog("save")}
+                  >
+                    <Icon name={state.saved ? "check" : "save"} />
+                    {state.saved ? "已保存" : "保存对话"}
+                  </button>
+                )}
                 <button
                   disabled={!!busy}
                   className="ar-quiet"
@@ -289,28 +322,37 @@ export default function AnalysisPage({
                     <div className="ar-intro">
                       <h3>想了解什么？</h3>
                       <p>
-                        选择一个问题，或输入你想核对的收支变化。发送前可以检查模型可见的数据。
+                        可以直接问问题、要建议，或让助手生成图表和报告。发送前可以检查模型可见的数据。
                       </p>
                     </div>
                   )
                 )}
-                {options.stale && !report && (
+                {((!report && options.stale) || (chatOnly && report.stale)) && (
                   <Notice tone="warn">账本有错误，将使用上次有效快照。</Notice>
+                )}
+                {chatOnly && revision && report.revision !== revision && (
+                  <Notice tone="warn">账本已更新，对话仍使用原快照。</Notice>
                 )}
                 {finished &&
                   report.turns.map((turn, i) => (
                     <Fragment key={i}>
                       <div className="ar-bubble">{turn.question}</div>
-                      <Progress
-                        steps={turn.steps}
-                        busy={false}
-                        finished
-                        turn={turn}
-                      />
-                      <p>{summary(turn)}</p>
+                      {!!turn.steps.length && (
+                        <Progress
+                          steps={turn.steps}
+                          busy={false}
+                          finished
+                          turn={turn}
+                        />
+                      )}
+                      {turn.answer ? (
+                        <DirectAnswer turn={turn} />
+                      ) : (
+                        <p>{summary(turn)}</p>
+                      )}
                     </Fragment>
                   ))}
-                {finished && (
+                {finished && !chatOnly && (
                   <button
                     className="ar-quiet ar-link"
                     onClick={() => setMode("report")}
@@ -396,9 +438,11 @@ export default function AnalysisPage({
                         placeholder={
                           state.clarifying
                             ? "补充分析条件…"
-                            : finished
-                              ? "继续追问这份报告…"
-                              : "输入要分析的问题…"
+                            : direct
+                              ? "继续追问或生成报告…"
+                              : finished
+                                ? "继续追问这份报告…"
+                                : "输入要分析的问题…"
                         }
                         rows={2}
                       />
@@ -450,68 +494,70 @@ export default function AnalysisPage({
                 )}
               </div>
             </aside>
-            <div
-              className="ar-paper"
-              ref={paper}
-              tabIndex={0}
-              aria-label="分析报告"
-            >
-              {state.partial && (
-                <Notice tone="warn">
-                  分析未完成，仅显示已核实的部分结果。请重试后再追问或保存。
-                </Notice>
-              )}
-              {report ? (
-                <ReportPaper
-                  report={report}
-                  revision={revision}
-                  actions={
-                    finished && (
-                      <button
-                        disabled={!!busy || !!state.saved}
-                        className="ghost"
-                        onClick={() => setDialog("save")}
-                      >
-                        <Icon name={state.saved ? "check" : "save"} />
-                        {state.saved ? "已保存" : "保存报告"}
-                      </button>
-                    )
-                  }
-                />
-              ) : (
-                <div className="ar-empty">
-                  <div className="ar-illustration">
-                    <Icon name={running ? "spark" : "chart"} />
-                  </div>
-                  <h2>{running ? "正在生成报告" : "从一个问题开始"}</h2>
-                  <p>
-                    {running
-                      ? "基于同一份账本快照进行查询与计算。"
-                      : "按月查看收支、对比分类，找出变化最大的开支。"}
-                  </p>
-                  {running && preview ? (
-                    <progress max={preview.limit} value={steps.length} />
-                  ) : (
-                    <>
-                      {ready && (
+            {!chatOnly && (
+              <div
+                className="ar-paper"
+                ref={paper}
+                tabIndex={0}
+                aria-label="分析报告"
+              >
+                {state.partial && (
+                  <Notice tone="warn">
+                    分析未完成，仅显示已核实的部分结果。请重试后再追问或保存。
+                  </Notice>
+                )}
+                {report ? (
+                  <ReportPaper
+                    report={report}
+                    revision={revision}
+                    actions={
+                      finished && (
                         <button
+                          disabled={!!busy || !!state.saved}
                           className="ghost"
-                          onClick={() => fill(prompts[0])}
+                          onClick={() => setDialog("save")}
                         >
-                          试试支出分析
-                          <Icon name="arrow" />
+                          <Icon name={state.saved ? "check" : "save"} />
+                          {state.saved ? "已保存" : "保存报告"}
                         </button>
-                      )}
-                      {options.model.configured && (
-                        <small>
-                          {options.model.model} · {options.model.base_url}
-                        </small>
-                      )}
-                    </>
-                  )}
-                </div>
-              )}
-            </div>
+                      )
+                    }
+                  />
+                ) : (
+                  <div className="ar-empty">
+                    <div className="ar-illustration">
+                      <Icon name={running ? "spark" : "chart"} />
+                    </div>
+                    <h2>{running ? "正在分析问题" : "从一个问题开始"}</h2>
+                    <p>
+                      {running
+                        ? "基于同一份账本快照进行查询与计算。"
+                        : "按月查看收支、对比分类，找出变化最大的开支。"}
+                    </p>
+                    {running && preview ? (
+                      <progress max={preview.limit} value={steps.length} />
+                    ) : (
+                      <>
+                        {ready && (
+                          <button
+                            className="ghost"
+                            onClick={() => fill(prompts[0])}
+                          >
+                            试试支出分析
+                            <Icon name="arrow" />
+                          </button>
+                        )}
+                        {options.model.configured && (
+                          <small>
+                            {options.model.model} · {options.model.base_url}
+                          </small>
+                        )}
+                      </>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
           {dialog === "settings" && (
             <SettingsDialog

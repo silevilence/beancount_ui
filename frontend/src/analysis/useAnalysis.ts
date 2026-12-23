@@ -26,7 +26,7 @@ function release(ticket?: string) {
   if (ticket) void post(prefix + "/cancel", { ticket }).catch(() => {}); // server also expires idle sessions
 }
 
-export function useAnalysis(onDone: () => void) {
+export function useAnalysis(onDone: (direct: boolean) => void) {
   const [options, setOptions] = useState<Options>();
   const [scope, setScope] = useState<Scope>();
   const [question, setQuestion] = useState("");
@@ -226,7 +226,7 @@ export function useAnalysis(onDone: () => void) {
             setSaved(undefined);
             setSent("");
             setPartial(false);
-            onDone();
+            onDone(!!next.report.turns.at(-1)?.answer);
           }
         } else {
           if (next.report && (!report || partial)) {

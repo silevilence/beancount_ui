@@ -175,7 +175,44 @@ function description(f: Finding) {
     .slice(0, 5)
     .map((v) => v || "未填写")
     .join("、");
+  if (f.top_amount != null && f.top_currency) {
+    return [
+      labels,
+      fields[f.field] + " " + amount(f.top_amount, f.top_currency),
+      "占比 " + value,
+      f.operation === "concentration" ? f.observation : "",
+    ]
+      .filter(Boolean)
+      .join(" · ");
+  }
   return [subject, value, f.observation, labels].filter(Boolean).join(" · ");
+}
+export function DirectAnswer({ turn }: { turn: ReportTurn }) {
+  return (
+    <div className="ar-answer">
+      <small>
+        <Icon name="spark" /> AI 解读 · 仅供参考
+      </small>
+      <p>{turn.answer}</p>
+      {!!turn.facts?.length && (
+        <div className="ar-facts">
+          <small>本地计算</small>
+          {turn.facts.map((fact, i) => (
+            <p key={i}>
+              {[fact.month, fact.account, fact.merchant, description(fact)]
+                .filter(Boolean)
+                .join(" · ")}
+            </p>
+          ))}
+        </div>
+      )}
+      {turn.warnings.map((w) => (
+        <Notice key={w} tone="warn">
+          {w}
+        </Notice>
+      ))}
+    </div>
+  );
 }
 function growthLeader(finding: Finding, group: Source["spec"]["group"]) {
   const names = finding.fastest_growth;
@@ -472,21 +509,28 @@ export function ReportPaper({
   report,
   revision,
   actions,
+  includeAnswers = false,
 }: {
   report: Report;
   revision: string;
   actions?: ReactNode;
+  includeAnswers?: boolean;
 }) {
   const recent = halfYear(report.today);
+  const turns = includeAnswers
+    ? report.turns
+    : report.turns.filter((t) => !t.answer);
   return (
     <article className="ar-content">
       <header className="ar-row">
         <div>
           <h2>
-            {recent.start === report.scope.start &&
-            recent.end === report.scope.end
-              ? "近半年收支分析"
-              : "收支分析报告"}
+            {turns.every((t) => t.answer)
+              ? "分析对话"
+              : recent.start === report.scope.start &&
+                  recent.end === report.scope.end
+                ? "近半年收支分析"
+                : "收支分析报告"}
           </h2>
           <small>
             <Icon name="calendar" />
@@ -501,19 +545,22 @@ export function ReportPaper({
       {revision && report.revision !== revision && (
         <Notice tone="warn">账本已更新，此报告仍使用生成时的数据。</Notice>
       )}
-      {report.turns.map((turn, i) => (
+      {turns.map((turn, i) => (
         <section className="ar-turn" key={i}>
           {i > 0 && (
             <h3>
               追问 {i} · {turn.question}
             </h3>
           )}
-          {turn.warnings.map((w) => (
-            <Notice key={w} tone="warn">
-              {w}
-            </Notice>
-          ))}
-          {turn.empty ? (
+          {!turn.answer &&
+            turn.warnings.map((w) => (
+              <Notice key={w} tone="warn">
+                {w}
+              </Notice>
+            ))}
+          {turn.answer ? (
+            <DirectAnswer turn={turn} />
+          ) : turn.empty ? (
             <p>所选范围没有匹配的收支。</p>
           ) : (
             renderBlocks(turn, report)

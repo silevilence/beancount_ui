@@ -167,6 +167,41 @@
 .ar-assistant > .ar-row {
   margin-right: -7px;
 }
+.ar-workspace.ar-chat-only {
+  grid-template-columns: minmax(0, 1fr);
+  max-width: 850px;
+  margin-inline: auto;
+}
+.ar-chat-only .ar-assistant {
+  border-right: 0;
+}
+.ar-save-chat {
+  margin-left: auto;
+}
+.ar-answer {
+  display: grid;
+  gap: 8px;
+  margin-bottom: 16px;
+}
+.ar-answer > small {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--gold);
+}
+.ar-answer > p {
+  line-height: 1.85;
+  white-space: pre-wrap;
+}
+.ar-facts {
+  border-left: 2px solid var(--green);
+  padding-left: 12px;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.ar-facts small {
+  color: var(--green);
+}
 .ai-report button.ar-range {
   margin: 0 -7px;
   justify-content: flex-start;

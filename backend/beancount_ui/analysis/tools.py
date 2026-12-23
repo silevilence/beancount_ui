@@ -6,8 +6,9 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from .answers import AnswerIssue
 from .calculations import Calculation, calculate
-from .privacy import QueryBudget, Visibility
+from .privacy import QueryBudget, Visibility, monthly_extremes
 from .queries import GROUPS, Book, Query
 from .report import Chart, Layout, Section, Table
 
@@ -24,12 +25,16 @@ class Bql(Empty):
     query: str = Field(min_length=1, max_length=20000)
 
 
+class Answer(Empty):
+    text: str = Field(min_length=1, max_length=4000)
+
+
 class Clarify(Empty):
     topic: Literal["period", "account", "goal", "detail"]
 
 
 CLARIFICATIONS = {
-    "period": "请核对日期范围。需要更换期间时，请重新分析。",
+    "period": "请补充完整年月（如 2026 年 8 月）。如需更换日期范围，请重新分析。",
     "account": "请补充希望分析的科目或收支类别。",
     "goal": "请补充需要比较的对象或希望了解的变化。",
     "detail": "这需要商家或流水权限。请核对分析设置，或改问分类汇总。",
@@ -43,6 +48,7 @@ LABELS = {
     "query_bql": "查询授权分录",
     "clarify": "需要补充条件",
     "finish_report": "完成分析",
+    "finish_answer": "直接回答",
     "add_metric": "添加汇总指标",
     "add_chart": "绘制图表",
     "add_section": "整理发现与建议",
@@ -82,7 +88,8 @@ def definitions(book: Book):
             "用 dataset 查询编号计算指定列。month 序列可选 trend、anomaly、growth（首末增幅）、"
             "mom、yoy；分类或商家用 contribution 对比首末月（labels 按增量，"
             "fastest_growth 为增幅最高项）。recurring 找连续出现项。"
-            "rank 降序，share 为最大项占比，不要自行估算。",
+            "rank 降序。share 同时在本地显示最高项名称、金额及其占比。"
+            "sum 合计全部行，未筛选商家时不能代表某一家。按商家分组后用 max 查最高商家合计。",
             Compute,
         ),
         tool("clarify", "确实需要补充信息或未获授权时提出追问", Clarify),
@@ -95,7 +102,13 @@ def definitions(book: Book):
             "可从 advice 枚举中选择合适的行动建议。不能填写自由文本。",
             Section,
         ),
-        tool("finish_report", "报告完成时调用，结束本轮"),
+        tool(
+            "finish_answer",
+            "直接用自然语言回答问题、解释或给出建议，无需创建报告。可复用上文或先查询。"
+            "正文不填写数值或占位符，本轮 calculate 结果会在回答下方自动显示。",
+            Answer,
+        ),
+        tool("finish_report", "仅在生成报告或追加图表时调用，结束本轮"),
     ]
     if book.scope.allow_bql:
         result.append(
@@ -121,11 +134,12 @@ class Outcome:
 
 
 class Tools:
-    def __init__(self, book: Book):
+    def __init__(self, book: Book, question: str = ""):
         self.book = book
+        self.focus_month = ""
         self.view = Visibility(book)
         self.budget = QueryBudget()
-        self.layout = Layout(self.view)
+        self.layout = Layout(self.view, question)
 
     def resume(self, previous: "Tools", context: list[dict]):
         # Keep references within the same authorization. A cancelled branch must
@@ -138,26 +152,29 @@ class Tools:
     def context(self, turn):
         # Re-project from server-owned datasets, never use the restored report as a message.
         sources = []
-        for key in turn["sources"]:
+        keys = dict.fromkeys(turn["sources"])
+        facts = [b["finding"] for b in turn["blocks"] if b["kind"] == "section"]
+        if turn.get("answer"):
+            facts = turn["facts"]
+            keys.update(
+                dict.fromkeys(k for k in self.layout.datasets if k not in self.layout.prior)
+            )
+            keys.update(dict.fromkeys(f["dataset"] for f in facts))
+        for key in keys:
             spec = self.layout.datasets[key].spec
             item = {"id": key, "group": spec.group, "month": spec.month}
+            item.update(monthly_extremes(self.layout.datasets[key]))
             for field in ("account", "merchant"):
                 if value := getattr(spec, field):
                     item[field] = self.view.name(field, value)
             sources.append(item)
         findings = []
-        for block in turn["blocks"]:
-            if block["kind"] == "section":
-                result = self.layout.findings[block["finding"]["id"]]
-                findings.append(
-                    {
-                        **result.visible(self.view),
-                        "operation": result.operation,
-                        "field": result.field,
-                    }
-                )
+        for fact in facts:
+            result = self.layout.findings[fact["id"]]
+            findings.append(result.visible(self.view))
         return {
             "question": self.view.question(turn["question"]),
+            **({"answer": self.view.question(turn["answer"])} if turn.get("answer") else {}),
             "sources": sources,
             "findings": findings,
         }
@@ -169,7 +186,10 @@ class Tools:
             "end": str(scope.end),
             "currency": self.view.currency,
             "today": str(self.book.today),
+            **self.layout.calendar,
             "mode": scope.mode,
+            "transactions_allowed": scope.deep,
+            "merchant_aliases": scope.deep and scope.hide_merchant,
             "protected": scope.protect,
             "stale": self.book.stale,
         }
@@ -194,12 +214,35 @@ class Tools:
             params = Compute.model_validate(args)
             if params.dataset not in self.layout.datasets:
                 raise ValueError("无效查询编号")
-            result = calculate(self.book, self.layout.datasets[params.dataset], params)
+            data = self.layout.datasets[params.dataset]
+            if self.focus_month and not data.spec.month:
+                raise AnswerIssue("不能用全期汇总代表刚才的月份，请按 focus_month 查询。")
+            if params.field == "net" and (data.spec.account or data.spec.merchant):
+                if data.spec.group != "month":
+                    raise AnswerIssue("结余需同时包含收支。请使用不筛选科目和商家的月度查询。")
+                # Never treat a single side of the ledger as net income. Reuse
+                # only a previously authorized full series for the same period.
+                target = Query(group="month", month=data.spec.month)
+                full = next(
+                    (d for d in self.layout.datasets.values() if d.spec == target and not d.query),
+                    None,
+                )
+                if full is None:
+                    return Outcome(
+                        {"unavailable": "请先查询不筛选科目及商家的月度数据，再算结余。"}
+                    )
+                data = full
+            result = calculate(self.book, data, params)
+            if data.id != params.dataset:
+                result.observation = "按同期间全部收支计算结余 " + result.observation
             self.layout.findings[result.id] = result
             return Outcome(result.visible(self.view))
         if name == "clarify":
             topic = Clarify.model_validate(args).topic
             return Outcome({}, "clarification", CLARIFICATIONS[topic])
+        if name == "finish_answer":
+            self.layout.answer_directly(Answer.model_validate(args).text)
+            return Outcome({}, "ready")
         if name == "finish_report":
             Empty.model_validate(args)
             return Outcome({}, "ready")
@@ -216,6 +259,7 @@ class Tools:
                 return Outcome({}, "clarification", CLARIFICATIONS["detail"])
             spec = spec.model_copy(
                 update={
+                    "month": spec.month or self.focus_month,
                     "account": self.view.filter("account", spec.account),
                     "merchant": self.view.filter("merchant", spec.merchant),
                 }
@@ -223,5 +267,7 @@ class Tools:
             self.budget.admit(self.book, spec)
             result = self.book.query(spec)
         visible = self.view.dataset(result)
+        if result.spec.month:
+            visible["month"] = result.spec.month
         self.layout.datasets[result.id] = result
         return Outcome(visible)
