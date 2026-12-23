@@ -53,6 +53,29 @@ theorem canonical_scale (k : Nat) (pos : 0 < k) (book : Ledger) :
   have h : 0 < (k : Int) := by omega
   simp only [Int.mul_ediv_mul_of_pos _ _ h]
 
+theorem divisor_dvd (book : Ledger) (p : Posting) (hp : p ∈ book) :
+    divisor book ∣ p.ticks.natAbs := by
+  induction book with
+  | nil => simp at hp
+  | cons a ps ih =>
+    rcases List.mem_cons.mp hp with h | h
+    · subst p; exact Nat.gcd_dvd_left _ _
+    · exact Nat.dvd_trans (Nat.gcd_dvd_right _ _) (ih h)
+
+-- The representative loses only the common unit. Negative refunds and
+-- even the all-zero ledger round-trip without rounding a single tick.
+theorem reconstruct (book : Ledger) :
+    scale (divisor book) (canonical book) = book := by
+  unfold scale canonical
+  rw [List.map_map]
+  apply Eq.trans _ (List.map_id book)
+  apply List.map_congr_left
+  intro p hp
+  have hd : (divisor book : Int) ∣ p.ticks := by
+    apply Int.natAbs_dvd_natAbs.mp
+    simpa using divisor_dvd book p hp
+  simp [Int.mul_ediv_cancel' hd]
+
 theorem rankPreserved (a b : Int) (k : Nat) (pos : 0 < k) :
     (k : Int) * a < (k : Int) * b ↔ a < b := Int.mul_lt_mul_left (by omega)
 
@@ -66,6 +89,8 @@ structure Scope where
   hideNote : Bool
   hideMerchant : Bool
   months : List Nat
+  -- All authorized days in order, including days without postings.
+  calendar : List (Nat × Nat × Nat) := []  -- day, week, month
   deriving Repr, DecidableEq
 
 inductive Group where

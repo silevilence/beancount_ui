@@ -1,0 +1,27 @@
+# L1 金额保护的 Lean 模型
+
+在 `formal/` 运行 `lake build`。使用 `lean-toolchain` 固定的 Lean 4 和自带 Std，无需 Mathlib。应用的 Python 服务不载入 Lean。范围、反例和发布口径见[保护规范](../docs/ai-analysis-l1.md)。
+
+## 为什么能共用一个证明
+
+模型把同币种金额表示为带符号的整数刻度。用整份投影的最大公因数约去共同单位。即使包含零、退款和收入，`reconstruct` 也证明把公因数乘回去会逐笔恢复输入。`canonical_scale` 证明整体乘任意正整数后，约去单位的结果相同。此表示只在本地数学模型内使用，不能作为模型消息发出。
+
+`Query.lean` 和 `Statistics.lean` 只对约去共同单位后的数据定义可见决策。每个操作共享同一个等式证明，证明对任意筛选、金额字段和操作成立。它不假设各分支本身安全。局部数值计算只要不改变对外的标签、可用性或输出结构，就不会影响这个命题。由此也能看出验证的边界：**Lean 不会自动证明 Python 的实现只使用了这些决策**。例如对规范化整数偷偷加固定阈值，依然可能通过尺度检查，却不符合实际工具规范。需要另查接口、实现、数值边界和真实请求。
+
+## 工具对照
+
+Python 文件均位于 [backend/beancount_ui/analysis](../backend/beancount_ui/analysis/)。`QueryView` 表示可见行和最高最低月份，固定列每行分配三个与金额无关的代号。`Finding.slot` 只区分无值、金额代号和比例代号。日期和已授权标签在模型中作为公开编码，月份按连续月份编号，时间段包含授权范围内的空期。
+
+| 操作 | Python 入口 | Lean 定理和计算分支 | 核对重点 |
+| --- | --- | --- | --- |
+| get_statistics | queries.Book.query、privacy.Visibility.dataset | query_scale / aggregate、queryView | 分组、科目子树、缺月、越权、前 40 行、1000 行截断 |
+| sum、mean、median、stddev | calculations.calculate、Finding.visible | calculation_scale / compute | 空结果、代号、商家总体合计 |
+| min、max、rank | calculations.calculate | calculation_scale / ordered | 首个并列项、负值、前五项 |
+| difference、compare、trend | calculations.calculate | calculation_scale / trend | 时段不足、首末相等但中途波动 |
+| growth、mom、yoy | calculations.calculate | calculation_scale / change | 基期缺失或非正、增减方向 |
+| share、concentration | calculations.calculate | calculation_scale / compute | 负值、零分母、正好一半、最高项金额只在本地 |
+| anomaly | calculations.calculate | calculation_scale / outliers | 双倍中位数、离差阈值、四期下限 |
+| volatility | calculations.calculate | calculation_scale / compute | 总体方差的整数比较、总和为零 |
+| contribution、recurring | calculations.category_history | calculation_scale / history | 增额与增幅排序不同、连续三个月有非零活动 |
+
+`Examples.lean` 用可计算的命题核对边界。`Basic.lean` 中两个反例展示直接暴露绝对阈值或舍入后的判零会导致差异。它们不属于允许操作。
