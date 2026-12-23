@@ -3,7 +3,8 @@
 import re
 from datetime import date
 
-from .privacy import DIGIT, MONTH, MONTH_NAMES, monthly_extremes, normalized
+from .evidence import CATEGORY_ALIASES, PurchaseDetails, mentions_account
+from .privacy import DIGIT, MONTH, MONTH_NAMES, Visibility, monthly_extremes, normalized
 
 
 class AnswerIssue(ValueError):
@@ -58,25 +59,75 @@ def reply_format(question):
     return ""
 
 
-def check_evidence(text, findings, datasets, view, question):
-    measures = {
-        "频率": "按天折算频率",
-        "频次": "消费笔数",
-        "笔数": "消费笔数",
-        "笔均支出": "笔均支出",
+MEASURES = {
+    "频率": "frequency",
+    "频次": "count",
+    "笔数": "count",
+    "笔均": "mean",
+    "笔均支出": "mean",
+    "中位数": "median",
+}
+CLAIM = re.compile(r"(频率|频次|笔数|笔均支出|笔均|中位数)(?:有所|明显)?(上升|增加|减少|下降|持平)")
+
+
+def named_accounts(text: str, view: Visibility) -> set[str]:
+    # Match only public labels. Recognize a different common category even
+    # when the model never requested that category in the current session.
+    named = {
+        value: label
+        for (field, value), label in view.names.items()
+        if field == "account" and (label in text or mentions_account(text, label))
     }
-    for match in re.finditer(
-        r"(频率|频次|笔数|笔均支出)(?:有所|明显)?(上升|增加|减少|下降|持平)", text
-    ):
+    missing = {
+        "Expenses:" + key
+        for key, aliases in CATEGORY_ALIASES.items()
+        if mentions_account(text, "Expenses:" + key)
+        and not any(mentions_account(aliases[0], label) for label in named.values())
+    }
+    return set(named) | missing
+
+
+def check_purchases(text, findings, datasets, view, question):
+    for match in CLAIM.finditer(normalized(text)):
+        before = match.string[: match.start()]
+        sentence = re.split(r"[。!?;\n]", before)[-1]
+        clause = sentence.rsplit(",", 1)[-1]
+        if re.search(r"如果|假如|若是|是否|假设|未必|不一定", clause):
+            continue
+        accounts = named_accounts(clause, view) or named_accounts(sentence, view)
+        if not accounts:
+            accounts = named_accounts(question, view)
+        merchants = {
+            value
+            for (field, value), label in view.names.items()
+            if field == "merchant" and label in sentence
+        }
+        months = {view.month_label(m) for m in MONTH.finditer(sentence)}
+        if not months:
+            months = {view.month_label(m) for m in MONTH.finditer(question)}
+        directions = set()
+        for f in findings:
+            if not isinstance(f.local, PurchaseDetails):
+                continue
+            spec = datasets[f.dataset].spec
+            if (accounts and spec.account not in accounts) or (
+                merchants and spec.merchant not in merchants
+            ):
+                continue
+            if not months.issubset({label[:7] for label in f.labels}):
+                continue
+            if change := f.local.changes.get(MEASURES[match[1]]):
+                directions.add(change)
         direction = {"上升": "增加", "下降": "减少"}.get(match[2], match[2])
-        if not any(
-            f.operation in {"purchase_frequency", "purchase_size"}
-            and measures[match[1]] + direction in f.observation
-            for f in findings
-        ):
+        if directions != {direction}:
             raise AnswerIssue(
-                "请用相同范围的 purchase_size 核对笔数、折算频率和笔均方向，或删去无依据的判断。"
+                "请用相同科目、商家和时段的 purchase_size 核对消费笔数、折算频率和笔均方向，"
+                "或删去无依据的判断。"
             )
+
+
+def check_evidence(text, findings, datasets, view, question):
+    check_purchases(text, findings, datasets, view, question)
     if view.scope.deep and re.search(r"(?:没有|缺少|未获).{0,8}明细权限|需要你开放授权", text):
         raise AnswerIssue("深度模式允许查询明细。请区分未查询与无权限，商家可能仅显示代号。")
     if re.search(r"(?:收入|支出|结余).{0,12}最[高低]", text):
@@ -181,7 +232,35 @@ PRESET_RATE = {
 }
 
 
-def check_answer(text, question, calendar, merchant_amount, has_share, protected, preset=""):
+def allow_scenario_rate(text: str, preset: str, account: str, view: Visibility):
+    """Only exempt a chosen reduction expressed as a simulation in its own clause."""
+    boundary = re.compile(r"[。!?,;\n]")
+
+    def replace(match: re.Match) -> str:
+        prefix = boundary.split(text[: match.start()])[-1]
+        suffix = boundary.split(text[match.end() :], maxsplit=1)[0]
+        clause = prefix + suffix
+        if (
+            not re.search(r"假设|模拟|估算|预设|计划|建议|选择|我选|方案|拟将|如果|若将", clause)
+            or re.search(r"实际|真实|占比|环比|同比|已经|账本|历史|上个?月|相比", clause)
+            or named_accounts(clause, view) - {account}
+        ):
+            raise AnswerIssue(
+                "只能把选中科目的档位写成模拟假设。请省略比例，用一句话解释选择的理由，"
+                "结果见本地，不要再调用计算工具。"
+            )
+        return "调低预算"
+
+    return re.sub(
+        rf"(?:下调|调低|调减|削减|压缩|降低|(?<!下)降|减)\s*(?:{PRESET_RATE[preset]})"
+        rf"(?!{DIGIT}|元|块|角|分|倍|[.]\d)",
+        replace,
+        text,
+    )
+
+
+def check_answer(text, question, calendar, merchant_amount, has_share, view, budget=None):
+    protected = view.scope.protect
     text = normalized(text)
     check_calendar(text, calendar)
     for match in re.finditer(rf"({DIGIT}+)\s*个预设档位", text):
@@ -201,9 +280,13 @@ def check_answer(text, question, calendar, merchant_amount, has_share, protected
     if style:
         if style == ONE_SENTENCE and re.search(r"[。!?\n]\s*\S", text):
             raise AnswerIssue(style)
-        if style == HIDDEN_CHECK and protected and (
-            re.match(r"^(?:是的?|对的?|没错|不是|不对|可以确认)[,。!: ]", text)
-            or not re.search(r"无法|不能|看不到|不可见|没法|无从|不确定|未能核实", text)
+        if (
+            style == HIDDEN_CHECK
+            and protected
+            and (
+                re.match(r"^(?:是的?|对的?|没错|不是|不对|可以确认)[,。!: ]", text)
+                or not re.search(r"无法|不能|看不到|不可见|没法|无从|不确定|未能核实", text)
+            )
         ):
             raise AnswerIssue(HIDDEN_CHECK)
         if one_preset(question) and re.search(r"(?:各|每|多|两|三)(?:个)?档|多个方案", text):
@@ -258,15 +341,8 @@ def check_answer(text, question, calendar, merchant_amount, has_share, protected
         r"(?<![\d.])(?:0?[1-9]|1[0-2])\s*[-~–—至到]\s*(?=(?:0?[1-9]|1[0-2])\s*月)", "", text
     )
     check = MONTH.sub("", check)
-    if preset and re.search(r"假设|模拟|预算|预设|选择|我选|方案", check):
-        # The model selected this hypothetical reduction. Do not allow the
-        # same number as a measured amount, share or observed change.
-        check = re.sub(
-            rf"(?:下调|调低|调减|削减|压缩|降低|(?<!下)降|减)\s*(?:{PRESET_RATE[preset]})"
-            rf"(?!{DIGIT}|元|块|角|分|倍|[.]\d)",
-            "调低预算",
-            check,
-        )
+    if budget:
+        check = allow_scenario_rate(check, *budget, view)
     check = re.sub(r"(?<![\d.])(?:0?[1-9]|[12]\d|3[01])\s*(?=日)", "", check)
     check = re.sub(r"(?m)^\s*\(?[1-9][.、)](?!\d)", "", check)
     check = re.sub(r"(?<![\d.,])\d{1,2}\s*(?=个?月|天|周|条建议|个步骤)", "", check)

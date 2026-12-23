@@ -9,6 +9,7 @@ from pydantic import BaseModel, ConfigDict
 from ..statistics import totals
 from .answers import AnswerIssue, calendar_months, check_answer, check_evidence
 from .calculations import Finding
+from .evidence import ExclusionDetails, PurchaseDetails
 from .privacy import Visibility
 from .queries import TIME, Dataset, Query
 
@@ -109,6 +110,12 @@ def source(view: Visibility, data: Dataset):
 
 def local_finding(view: Visibility, finding: Finding):
     item = asdict(finding)
+    if isinstance(finding.local, PurchaseDetails):
+        item["local"].pop("changes")
+    if isinstance(finding.local, ExclusionDetails) and view.scope.hide_merchant:
+        receipt = finding.local.receipt
+        if receipt:
+            item["local"]["receipt"]["merchant"] = view.name("merchant", receipt.merchant)
     if finding.top_amount is not None:
         item["top_currency"] = view.scope.currency
     if finding.group == "merchant" and view.scope.hide_merchant:
@@ -178,8 +185,10 @@ class Layout:
             self.calendar,
             merchant_amount,
             has_share,
-            self.view.scope.protect,
-            preset=budgets[0].scenario if len(budgets) == 1 else "",
+            self.view,
+            budget=(budgets[0].scenario, self.datasets[budgets[0].dataset].spec.account)
+            if len(budgets) == 1
+            else None,
         )
         self.answer = text
 

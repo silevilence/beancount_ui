@@ -18,8 +18,7 @@ function period(p: { start: string; end: string }) {
 
 export function analysisSummary(f: Finding) {
   const data = f.local;
-  if (!data || "periods" in data || f.value === null)
-    return analysisTitle(f) + " · " + f.observation;
+  if (!data || "periods" in data || f.value === null) return f.observation;
   const value = amount(f.value, f.unit);
   if ("reduction" in data)
     return "预算调低 " + data.reduction + "% · 预计节省 " + value;
@@ -76,6 +75,12 @@ export function LocalDetails({ finding: f }: { finding: Finding }) {
   }
   return (
     <div className="ar-local">
+      {"selection" in d && d.receipt && (
+        <p>
+          本次查询第 {d.receipt.row} 行 · {d.receipt.merchant || "未填写商家"} ·{" "}
+          {d.receipt.accounts.join("、")}
+        </p>
+      )}
       {"reduction" in d ? (
         <p>
           {period(d)} · 科目净支出 {amount(d.expense, f.unit)}，其余收支不变。

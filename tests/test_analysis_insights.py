@@ -625,3 +625,141 @@ def test_purchase_size_checks_total_direction_after_refunds(ledger, monkeypatch)
     assert "笔均支出减少" in visible["observation"]
     assert "同期净支出增加" in visible["observation"]
     assert "首末期天数不同" in visible["observation"]
+
+
+def test_excluded_budget_survives_turns_until_user_changes_it(ledger, monkeypatch):
+    purchases(ledger)
+    client = TestClient(create_app(ledger.settings))
+
+    def model(body, n):
+        if n <= 4:
+            return reply(text="先标出需要核对的项目。")
+        if n == 5:
+            assert "不要压缩餐饮" not in str(body)  # older than the 3-turn message window
+            return reply(("list_accounts", {}))
+        if n == 6:
+            return reply(("get_statistics", {"group": "month", "account": "Expenses:Food"}))
+        if n in (7, 9):
+            last = json.loads(body["messages"][-1]["content"])
+            key = last["id"] if n == 7 else last["previous"][-1]["sources"][0]["id"]
+            return reply(("simulate_budget", {"dataset": key, "reduction": "five_percent"}))
+        if n == 8:
+            return reply(text="维持餐饮开销。")
+        return reply(text="按新条件做了模拟。")
+
+    data, preview, _ = setup_run(client, monkeypatch, model, SCOPE, "不要压缩餐饮")
+    state = run(client, preview)
+    for _ in range(4):
+        state = run(client, follow(client, data, state, "还能怎么省？").json())
+    assert state["phase"] == "ready" and not state["steps"][-1]["ok"]
+    assert not state["report"]["turns"][-1]["facts"]
+    state = run(client, follow(client, data, state, "我改主意了，可以下调餐饮预算。").json())
+    assert state["report"]["turns"][-1]["facts"][0]["account"] == "Expenses:Food"
+
+
+def test_receipt_cards_identify_same_day_same_amount_with_hidden_merchant(ledger, monkeypatch):
+    append(
+        ledger,
+        """
+2026-07-02 * "Cafe" "lunch"
+  Expenses:Food 20.00 CNY
+  Assets:Cash
+2026-07-02 * "Market" "shop"
+  Expenses:Online 20.00 CNY
+  Assets:Cash
+""",
+    )
+    client = TestClient(create_app(ledger.settings))
+    scope = SCOPE | {"mode": "deep", "hide_merchant": True, "hide_note": True}
+    aliases = []
+
+    def model(body, n):
+        if n == 1:
+            return reply(("get_statistics", {"group": "transactions"}))
+        if n == 2:
+            src = json.loads(body["messages"][-1]["content"])
+            aliases.extend(r["merchant"] for r in src["rows"])
+            return reply(
+                *[
+                    ("exclude_expense", {"dataset": src["id"], "receipt": r["receipt"]})
+                    for r in src["rows"]
+                ]
+            )
+        return reply(text="按交易分别模拟。")
+
+    data, preview, calls = setup_run(client, monkeypatch, model, scope)
+    state = run(client, preview)
+    facts = state["report"]["turns"][0]["facts"]
+    assert [f["local"]["receipt"]["accounts"] for f in facts] == [
+        ["Expenses:Food"],
+        ["Expenses:Online"],
+    ]
+    assert [f["local"]["receipt"]["merchant"] for f in facts] == aliases
+    assert [f["local"]["receipt"]["row"] for f in facts] == [1, 2]
+    assert "Market" not in str(facts) and "Cafe" not in str(facts)
+    assert run(client, follow(client, data, state).json())["phase"] == "ready"
+    previous = json.loads(calls[-1]["messages"][1]["content"])["previous"]
+    assert previous[0]["findings"]
+    assert all("local" not in f for f in previous[0]["findings"])
+    assert "20.00" not in str(calls)
+
+
+def test_purchase_evidence_must_match_category_and_period(ledger, monkeypatch):
+    purchases(ledger)  # Food goes from one to two. Online goes from two to one.
+    for m in [6, 6, 7]:
+        append(
+            ledger, f'2026-{m:02d}-25 * "Shop" "order"\n  Expenses:Online 20 CNY\n  Assets:Cash\n'
+        )
+    client = TestClient(create_app(ledger.settings))
+
+    def model(body, n):
+        if n == 1:
+            return reply(("list_accounts", {}))
+        if n == 2:
+            return reply(
+                *[
+                    ("get_statistics", {"group": "month", "account": "Expenses:" + a})
+                    for a in ["Online", "Food"]
+                ]
+            )
+        if n == 3:
+            return reply(
+                *[
+                    ("purchase_size", {"dataset": json.loads(m["content"])["id"]})
+                    for m in body["messages"][-2:]
+                ]
+            )
+        if n == 4:
+            return reply(text="网购笔数增加。")
+        if n == 5:
+            return reply(text="网购八月和九月相比，笔数减少。")
+        return reply(text="网购笔数减少，餐饮笔数增加。")
+
+    _, preview, calls = setup_run(client, monkeypatch, model, SCOPE, "对比网购和餐饮")
+    state = run(client, preview)
+    assert (
+        len(calls) == 6 and state["report"]["turns"][0]["answer"] == "网购笔数减少，餐饮笔数增加。"
+    )
+
+
+def test_budget_does_not_authorize_a_measured_rate_elsewhere(ledger, monkeypatch):
+    purchases(ledger)
+    client = TestClient(create_app(ledger.settings))
+
+    def model(body, n):
+        if n == 1:
+            return reply(("list_accounts", {}))
+        if n == 2:
+            return reply(("get_statistics", {"group": "month", "account": "Expenses:Food"}))
+        if n == 3:
+            key = json.loads(body["messages"][-1]["content"])["id"]
+            return reply(("simulate_budget", {"dataset": key, "reduction": "ten_percent"}))
+        if n == 4:
+            return reply(text="预算模拟见下方。餐饮实际支出降低10%。")
+        if n == 5:
+            return reply(text="假设网购预算下调一成。")
+        return reply(text="假设餐饮预算下调一成。")
+
+    _, preview, calls = setup_run(client, monkeypatch, model, SCOPE, "模拟餐饮预算")
+    state = run(client, preview)
+    assert len(calls) == 6 and state["report"]["turns"][0]["answer"] == "假设餐饮预算下调一成。"

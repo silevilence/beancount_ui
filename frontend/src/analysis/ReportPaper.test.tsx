@@ -419,6 +419,42 @@ it("对话预算与排除模拟分开标示金额、基准、假设和异常", (
   expect(exclude).toHaveTextContent("未修改账本");
 });
 
+it("同日同金额排除单笔时显示来源行、科目和已隐藏的商家代号", () => {
+  const facts = ["Food", "Online"].map((name, i) => ({
+    field: "net" as const,
+    unit: "CNY",
+    labels: ["2026-07"],
+    rows: [],
+    account: "",
+    merchant: "",
+    month: "",
+    operation: "exclude_expense",
+    observation: "假设排除这笔交易",
+    value: "20.00",
+    local: {
+      selection: "receipt" as const,
+      date: "2026-07-02",
+      user_mentioned_once: true,
+      receipt: {
+        row: i + 1,
+        merchant: ["商家_abcd", "商家_efgh"][i],
+        accounts: ["Expenses:" + name],
+      },
+      baseline_net: "-40.00",
+      simulated_net: "-20.00",
+      baseline_rank: 1,
+      simulated_rank: 1,
+      baseline_anomaly: null,
+      simulated_anomaly: null,
+    },
+  }));
+  const turn = { ...report.turns[0], answer: "按交易分别模拟。", facts };
+  render(<DirectAnswer turn={turn} />);
+  const cards = screen.getAllByRole("region", { name: "排除支出模拟" });
+  expect(cards[0]).toHaveTextContent(/第 1 行.*商家_abcd.*Expenses:Food/);
+  expect(cards[1]).toHaveTextContent(/第 2 行.*商家_efgh.*Expenses:Online/);
+});
+
 it("报告里用实际日期范围核对笔数、折算频率、笔均和中位数", () => {
   const finding = {
     operation: "purchase_size",
@@ -469,4 +505,5 @@ it("报告里用实际日期范围核对笔数、折算频率、笔均和中位�
   expect(panel).toHaveTextContent(/中位数.*10.00/);
   expect(panel).toHaveTextContent("—");
   expect(panel).not.toHaveTextContent("undefined");
+  expect(panel.textContent?.match(/单次消费/g)).toHaveLength(1);
 });

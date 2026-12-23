@@ -10,22 +10,25 @@ from statistics import median
 from ..statistics import account_kind, periods
 from .answers import AnswerIssue
 from .calculations import Finding, Insight, anomaly_indices, rounded
+from .evidence import (
+    BudgetDetails,
+    Direction,
+    ExclusionDetails,
+    PurchaseDetails,
+    Receipt,
+    mentions_account,
+)
 from .privacy import QueryBudget, opaque
 from .queries import TIME, Book, Dataset, Query, period_label
 
 
-def direction(first, last):
+def direction(first, last) -> Direction:
     return "增加" if last > first else "减少" if last < first else "持平"
 
 
 def expense_finding(book: Book, data: Dataset, name: Insight):
-    if (
-        data.truncated
-        or data.query
-        or data.revision != book.revision
-        or data.currency != book.scope.currency
-        or not book.scope.permits(data.spec.group)
-    ):
+    book.require_complete(data)
+    if data.query:
         raise ValueError("需要完整、已授权的统计查询")
     return Finding(opaque("f_"), data.id, data.spec.group, name, "expenses", data.currency)
 
@@ -73,7 +76,7 @@ def purchases(book: Book, data: Dataset, name: Insight) -> Finding:
                     mean=rounded(sum(amounts) / len(amounts)) if amounts else None,
                     median=rounded(median(amounts)) if amounts else None,
                 )
-        result.local = {"periods": rows}
+        result.local = PurchaseDetails(rows)
         a, b = samples[0], samples[-1]
         if len(rows) == 1:
             result.observation = "只有一个时段，无法比较"
@@ -81,21 +84,20 @@ def purchases(book: Book, data: Dataset, name: Insight) -> Finding:
             result.observation = "首期或末期没有正支出记录，无法比较"
         else:
             result.labels = [data.rows[0]["label"], data.rows[-1]["label"]]
+            changes = result.local.changes
+            changes["count"] = direction(len(a), len(b))
+            changes["frequency"] = direction(len(a) * days[-1], len(b) * days[0])
             result.observation = (
-                "首末期消费笔数"
-                + direction(len(a), len(b))
-                + "，按天折算频率"
-                + direction(len(a) * days[-1], len(b) * days[0])
+                f"首末期消费笔数{changes['count']}，按天折算频率{changes['frequency']}"
             )
             if name == "purchase_size":
                 first, last = (Decimal(data.rows[i]["expenses"]) for i in (0, -1))
+                changes["mean"] = direction(sum(a) * len(b), sum(b) * len(a))
+                changes["median"] = direction(median(a), median(b))
+                changes["expenses"] = direction(first, last)
                 result.observation += (
-                    "，笔均支出"
-                    + direction(sum(a) * len(b), sum(b) * len(a))
-                    + "，中位数"
-                    + direction(median(a), median(b))
-                    + "，同期净支出"
-                    + direction(first, last)
+                    f"，笔均支出{changes['mean']}，中位数{changes['median']}"
+                    f"，同期净支出{changes['expenses']}"
                     + ("，首末期天数相同" if days[0] == days[-1] else "，首末期天数不同")
                 )
         if partial:
@@ -108,24 +110,20 @@ REDUCTIONS = {"five_percent": 5, "ten_percent": 10, "twenty_percent": 20}
 
 def budget_excluded(account: str, questions: list[str]) -> bool:
     """Honor explicit exclusions, including ordinary names for example accounts."""
-    common = {
-        "food": ("餐饮", "吃饭", "伙食", "饮食"),
-        "meal": ("餐饮", "吃饭", "伙食", "饮食"),
-        "phone": ("手机", "话费", "通讯"),
-        "online": ("网购", "线上消费"),
-    }
-    names = set(account.casefold().split(":")[1:])
-    names.update(alias for key in list(names) for alias in common.get(key, ()))
     for question in reversed(questions):
         for clause in reversed(re.split(r"[。！？,，;；\n]", question.casefold())):
-            if not any(word in clause for word in names):
+            if not mentions_account(clause, account):
                 continue
             if re.search(
-                r"(?:不想|不要|不|别)(?:再)?(?:动|压缩|减少|降低|削减|调整|砍|省)|"
-                r"保留.+(?:不动|不变)|排除", clause
+                r"(?:不想|不要|不允许|不能|不可|不|别)(?:再)?(?:动|压缩|减少|降低|下调|调低|削减|调整|砍|省)|"
+                r"保留.+(?:不动|不变)|排除",
+                clause,
             ):
                 return True
-            if re.search(r"改为|改成|允许|可以|只调|只下调|只减", clause):
+            if re.search(
+                r"(?:改为|改成|允许|可以|只)(?:再)?(?:动|压缩|减少|降低|下调|调低|削减|调整|砍|省)",
+                clause,
+            ):
                 return False
     return False
 
@@ -148,16 +146,16 @@ def simulate_budget(book: Book, data: Dataset, reduction: str) -> Finding:
         baseline = -sum(e.number for e in all_entries)
         result.value = rounded(expense * percent / 100)
         result.observation = "模拟下调所选科目，其余收支不变，预计节省额见本地"
-        result.local = {
-            "start": str(start),
-            "end": str(end),
-            "reduction": percent,
-            "expense": format(expense, "f"),
-            "baseline_net": format(baseline, "f"),
+        result.local = BudgetDetails(
+            start=str(start),
+            end=str(end),
+            reduction=percent,
+            expense=format(expense, "f"),
+            baseline_net=format(baseline, "f"),
             # Apply the displayed saving for a reconcilable local balance.
             # Nothing in the public output branches on this rounded value.
-            "simulated_net": format(baseline + Decimal(result.value), "f"),
-        }
+            simulated_net=format(baseline + Decimal(result.value), "f"),
+        )
     return result
 
 
@@ -169,7 +167,13 @@ def net_position(series: list[Decimal], index: int):
 
 
 def exclude_expense(
-    book: Book, data: Dataset, budget: QueryBudget, month: str, receipt: str
+    book: Book,
+    data: Dataset,
+    budget: QueryBudget,
+    month: str,
+    receipt: str,
+    *,
+    user_mentioned_once: bool,
 ) -> Finding:
     result = expense_finding(book, data, "exclude_expense")
     spec = data.spec
@@ -178,11 +182,18 @@ def exclude_expense(
     month = month or spec.month
     if spec.group == "transactions" and not receipt:
         raise AnswerIssue("流水模拟必须选择返回的 receipt，不能自动扩大为整类支出。")
+    source = None
     if receipt:
         if not book.scope.deep or spec.group != "transactions" or receipt not in data.receipts:
             raise ValueError("未授权的交易代号")
         _, _, entries = book.matching(spec)
-        items = [e for e in entries if e.transaction == data.receipts[receipt]]
+        transaction = data.receipts[receipt]
+        items = [e for e in entries if e.transaction == transaction]
+        source = Receipt(
+            row=next(i for i, e in enumerate(entries, 1) if e.transaction == transaction),
+            merchant=items[0].merchant,
+            accounts=sorted({e.account for e in items if account_kind(e.account) == "expenses"}),
+        )
         day = str(items[0].day)
         if month and month != day[:7]:
             raise ValueError("交易不在所选月份")
@@ -223,14 +234,16 @@ def exclude_expense(
     else:
         result.observation += "，原结余" + ("异常" if anomaly else "未见异常")
         result.observation += "，模拟后" + ("异常" if new_anomaly else "未见异常")
-    result.local = {
-        "selection": "receipt" if receipt else "category",
-        "date": day,
-        "baseline_net": format(original, "f"),
-        "simulated_net": format(values[index], "f"),
-        "baseline_rank": rank,
-        "simulated_rank": new_rank,
-        "baseline_anomaly": anomaly,
-        "simulated_anomaly": new_anomaly,
-    }
+    result.local = ExclusionDetails(
+        selection="receipt" if receipt else "category",
+        date=day,
+        baseline_net=format(original, "f"),
+        simulated_net=format(values[index], "f"),
+        baseline_rank=rank,
+        simulated_rank=new_rank,
+        baseline_anomaly=anomaly,
+        simulated_anomaly=new_anomaly,
+        user_mentioned_once=user_mentioned_once,
+        receipt=source,
+    )
     return result

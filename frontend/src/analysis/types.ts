@@ -140,6 +140,11 @@ export type LocalCalculation =
     }
   | {
       selection: "category" | "receipt";
+      receipt?: {
+        row: number;
+        merchant: string;
+        accounts: string[];
+      } | null;
       date: string;
       user_mentioned_once: boolean;
       baseline_net: string;

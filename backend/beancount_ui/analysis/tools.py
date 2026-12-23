@@ -197,7 +197,9 @@ class Tools:
         # Keep references within the same authorization. A cancelled branch must
         # never clear the parent's aliases or reset the shared drill-down budget.
         self.budget = previous.budget
-        self.questions = previous.questions[-3:] + self.questions
+        # Local exclusions last until explicitly revised. The model still receives
+        # only the bounded, redacted context assembled for this follow-up.
+        self.questions = previous.questions + self.questions
         self.view.names = previous.view.names.copy()
         self.view.originals = previous.view.originals.copy()
         self.layout.resume(previous.layout, context)
@@ -284,13 +286,13 @@ class Tools:
                 if not self.book.scope.deep and "receipt" in args:
                     raise ValueError("汇总分析不支持单笔模拟")
                 scenario = exclude_expense(
-                    self.book, data, self.budget, params.month, params.receipt
+                    self.book,
+                    data,
+                    self.budget,
+                    params.month,
+                    params.receipt,
+                    user_mentioned_once=any("一次性" in q for q in self.questions[-4:]),
                 )
-                if scenario.local:
-                    # A mention is context only, never proof of which purchase was exceptional.
-                    scenario.local["user_mentioned_once"] = any(
-                        "一次性" in question for question in self.questions
-                    )
                 return self.record(scenario)
             if name == "simulate_budget":
                 if budget_excluded(data.spec.account, self.questions):

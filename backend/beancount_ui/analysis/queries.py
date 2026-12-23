@@ -134,6 +134,15 @@ class Book:
         self.precision = work_precision(self.entries)
         self.accounts = sorted({e.account for e in self.entries})
 
+    def require_complete(self, data: Dataset):
+        if (
+            data.truncated
+            or data.revision != self.revision
+            or data.currency != self.scope.currency
+            or not self.scope.permits(data.spec.group)
+        ):
+            raise ValueError("需要当前报告的完整查询结果")
+
     def matching(self, spec: Query):
         if not self.scope.permits(spec.group) or (spec.merchant and not self.scope.deep):
             raise ValueError("请先授权相应的数据范围")

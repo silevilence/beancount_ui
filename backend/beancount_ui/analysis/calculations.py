@@ -9,6 +9,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict
 
+from .evidence import BudgetDetails, ExclusionDetails, PurchaseDetails
 from .privacy import Visibility, opaque
 from .queries import TIME, Book, Dataset, Entry, aggregate
 
@@ -59,7 +60,8 @@ class Finding:
     fastest_growth: list[str] = list_field(default_factory=list)
     rows: list[dict] = list_field(default_factory=list)
 
-    local: dict | None = None  # Additional browser-only calculations, never projected.
+    # Browser-only evidence, never projected by visible().
+    local: PurchaseDetails | BudgetDetails | ExclusionDetails | None = None
     scenario: str = ""  # Public preset chosen by the model, never a measured ratio.
 
     def visible(self, view: Visibility):
@@ -170,13 +172,7 @@ def anomaly_indices(values: list[Decimal]) -> list[int]:
 
 
 def calculate(book: Book, source: Dataset, request: Calculation) -> Finding:
-    if (
-        source.truncated
-        or source.revision != book.revision
-        or source.currency != book.scope.currency
-        or not book.scope.permits(source.spec.group)
-    ):
-        raise ValueError("需要当前报告的完整查询结果")
+    book.require_complete(source)
     op, key = request.operation, request.field
     group = source.spec.group
     result = Finding(opaque("f_"), source.id, group, op, key, source.currency)

@@ -206,6 +206,7 @@ export function DirectAnswer({ turn }: { turn: ReportTurn }) {
           {turn.facts.map((fact, i) => {
             const title = analysisTitle(fact);
             const label = [
+              title,
               fact.month,
               fact.account,
               fact.merchant,
