@@ -44,7 +44,7 @@ def purchases (s : Scope) (q : Query) (ps : Ledger) (rows : List Row)
   let a := atTime first
   let b := atTime last
   let shortPeriod := (q.group == .month && s.shortMonths.any (fun m => q.month.all (· == m))) ||
-      (q.group == .week && !s.shortWeeks.isEmpty)
+      (q.group == .week && rows.any (fun row => spanDays s q row.label != 7))
   let note := if shortPeriod then "，含非完整时段" else ""
   if rows.length == 1 then return {text := "只有一个时段，无法比较" ++ note}
   if a.isEmpty || b.isEmpty then return {text := "首期或末期没有正支出记录，无法比较" ++ note}

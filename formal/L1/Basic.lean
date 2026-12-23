@@ -92,7 +92,6 @@ structure Scope where
   -- All authorized days in order, including days without postings.
   calendar : List (Nat × Nat × Nat) := []  -- day, week, month
   shortMonths : List Nat := []
-  shortWeeks : List Nat := []
   deriving Repr, DecidableEq
 
 inductive Group where

@@ -57,10 +57,8 @@ def needsTime (op : Op) : Bool :=
 
 -- Values bound to opaque slots are computed only for the local report.
 -- Only branches affecting the model projection appear in this definition.
-def compute (s : Scope) (q : Query) (op : Op) (f : Field) (book : Ledger) : Finding := Id.run do
-  let ps := book.filter (matchesQuery q)
-  let rows := aggregate s q ps
-  if !permitted s q || rows.length > 1000 then return {text := "拒绝"}
+def compute (s : Scope) (q : Query) (op : Op) (f : Field) (ps : Ledger)
+    (rows : List Row) : Finding := Id.run do
   if rows.isEmpty then return {text := "没有匹配的收支"}
   let n := rows.length
   if needsTime op && (!timeGroup q.group || n < 2) then
@@ -113,8 +111,13 @@ def compute (s : Scope) (q : Query) (op : Op) (f : Field) (book : Ledger) : Find
     let large := 4 * ((n : Int) * (xs.map fun x => x*x).sum - total*total) > total*total
     return {text := if large then "波动较大" else "波动较小"}
 
-def calculation (s : Scope) (q : Query) (op : Op) (f : Field) (book : Ledger) :=
-  compute s q op f (canonical book)
+def calculation (s : Scope) (q : Query) (op : Op) (f : Field)
+    (book : Ledger) : Option Finding := do
+  guard (permitted s q)
+  let ps := (canonical book).filter (matchesQuery q)
+  let rows := aggregate s q ps
+  guard (rows.length <= 1000)
+  return compute s q op f ps rows
 
 theorem calculation_scale (s : Scope) (q : Query) (op : Op) (f : Field)
     (book : Ledger) (k : Nat) (h : k > 0) :

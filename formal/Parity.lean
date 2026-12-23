@@ -34,7 +34,8 @@ def main : IO Unit := do
       else byMonth
     for field in [Field.income, .expenses, .net] do
       let key := shortName op ++ "." ++ shortName field
-      pairs := (key, project (calculation s q op field sample)) :: pairs
+      let some f := calculation s q op field sample | throw (IO.userError key)
+      pairs := (key, project f) :: pairs
   for (key,q,op) in [
       ("purchase_frequency", selected, Insight.purchase_frequency),
       ("purchase_size", selected, .purchase_size),
@@ -43,4 +44,5 @@ def main : IO Unit := do
       ("single", tx, .exclude_expense none (some 4))] do
     let some (f,_) := insight s q op {} sample | throw (IO.userError key)
     pairs := (key, project f) :: pairs
+  pairs := ("julyWeeks", toJson (weekly (some 7))) :: pairs
   IO.println (Json.mkObj pairs).compress

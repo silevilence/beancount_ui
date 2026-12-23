@@ -26,4 +26,17 @@ def tryTool (op : Insight) (q : Query := selected) (s : Scope := deep) :=
 #guard (tryTool (.exclude_expense (some 4) none) {selected with group := .transactions}).isNone
 #guard (allowFilter sample {selected with month := some 4} {small := [4]}).isNone
 
+-- The full range is Mon 1 June to Sun 2 August 2026. Filtering down
+-- to July leaves a Wednesday start and a Friday end.
+def summer : Scope := {scope with
+  months := [6,7,8]
+  calendar := (List.range 63).map fun d =>
+    (d+1, d/7+1, if d < 30 then 6 else if d < 61 then 7 else 8)}
+def julyCosts : Ledger :=
+  [5,9].map fun week => {cost 7 80 with key := {(cost 7 80).key with week}}
+def weekly (m : Option Nat) :=
+  (insight summer {group := .week, month := m} .purchase_frequency {} julyCosts).map (·.1.text)
+#guard weekly (some 7) == some "首末期消费笔数持平，按天折算频率持平，含非完整时段"
+#guard weekly none == some "首期或末期没有正支出记录，无法比较"
+
 end L1.Examples

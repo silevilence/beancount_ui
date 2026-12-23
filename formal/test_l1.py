@@ -85,8 +85,9 @@ def sample(tmp_path):
             for amount in amounts:
                 out.write(f"  Expenses:Food {amount} CNY\n")
             out.write("  Assets:Cash\n")
-    scope = Scope(start="2026-01-01", end="2026-05-31", currency="CNY", mode="deep")
-    return Tools(Book(Ledger(Settings(root, tmp_path / "state")), scope))
+        for day in ("01", "31"):
+            out.write(f'\n2026-07-{day} * "lunch"\n  Expenses:Food 80 CNY\n  Assets:Cash\n')
+    return Ledger(Settings(root, tmp_path / "state"))
 
 
 def projection(result):
@@ -108,7 +109,9 @@ def projection(result):
 
 def test_public_decisions_match_lean(built, tmp_path):
     expected = json.loads(lake("env", "lean", "--run", "Parity.lean"))
-    tools = sample(tmp_path)
+    ledger = sample(tmp_path)
+    scope = Scope(start="2026-01-01", end="2026-05-31", currency="CNY", mode="deep")
+    tools = Tools(Book(ledger, scope))
 
     def call(name, **args):
         return tools.dispatch(name, args).data
@@ -140,4 +143,9 @@ def test_public_decisions_match_lean(built, tmp_path):
     actual["single"] = projection(
         call("exclude_expense", dataset=details["id"], receipt=receipts[4])
     )
+    summer = Scope(start="2026-06-01", end="2026-08-02", currency="CNY")
+    weeks = Tools(Book(ledger, summer))
+    data = weeks.dispatch("get_statistics", {"group": "week", "month": "2026-07"}).data
+    frequency = weeks.dispatch("purchase_frequency", {"dataset": data["id"]})
+    actual["julyWeeks"] = frequency.data["observation"]
     assert actual == expected

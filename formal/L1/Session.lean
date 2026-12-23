@@ -7,7 +7,7 @@ namespace L1
 structure Decisions where
   accounts : List String
   stats : Scope → Query → Option QueryView
-  result : Scope → Query → Op → Field → Finding
+  result : Scope → Query → Op → Field → Option Finding
   extra : Scope → Query → Insight → Budget → Option (Finding × Budget)
   limit : Query → Budget → Option Budget
   pie : Scope → Query → Field → Bool
@@ -100,8 +100,7 @@ def toolStep (d : Decisions) (p : Public) (a : Action) (draws : List Nat) :
     let full : Query := {group := .month, month := q.month}
     if filteredNet then
       guard (q.group == .month && p.sources.any (fun (key, old) => active p key && old == full))
-    let f := d.result s (if filteredNet then full else q) op field
-    guard (f.text != "拒绝")
+    let f ← d.result s (if filteredNet then full else q) op field
     saveFinding p draws f
   | .analyze id op =>
     let q ← lookup id
