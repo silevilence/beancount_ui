@@ -159,6 +159,13 @@ def category_history(book: Book, result: Dataset, finding: Finding):
         finding.observation += "，总增量非正，不计算贡献比例"
 
 
+def anomaly_indices(values: list[Decimal]) -> list[int]:
+    center = median(values)
+    spread = median([abs(v - center) for v in values])
+    threshold = max(3 * spread, abs(center) * Decimal(".3"))
+    return [i for i, v in enumerate(values) if abs(v - center) > threshold]
+
+
 def calculate(book: Book, source: Dataset, request: Calculation) -> Finding:
     if (
         source.truncated
@@ -255,13 +262,7 @@ def calculate(book: Book, source: Dataset, request: Calculation) -> Finding:
             if len(values) < 4:
                 result.observation = "少于四个时段，样本不足"
                 return result
-            center = median(values)
-            spread = median([abs(v - center) for v in values])
-            result.labels = [
-                labels[i]
-                for i, v in enumerate(values)
-                if abs(v - center) > max(3 * spread, abs(center) * Decimal(".3"))
-            ]
+            result.labels = [labels[i] for i in anomaly_indices(values)]
             result.observation = "偏离中位数，建议核对" if result.labels else "未发现明显异常"
         elif op == "volatility":
             if len(values) < 3 or not total:

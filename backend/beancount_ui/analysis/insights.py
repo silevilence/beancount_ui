@@ -9,8 +9,8 @@ from statistics import median
 
 from ..statistics import account_kind, periods
 from .answers import AnswerIssue
-from .calculations import Finding, rounded
-from .privacy import opaque
+from .calculations import Finding, anomaly_indices, rounded
+from .privacy import QueryBudget, opaque
 from .queries import TIME, Book, Dataset, Query, period_label
 
 
@@ -152,4 +152,79 @@ def simulate_budget(book: Book, data: Dataset, reduction: str) -> Finding:
             # Nothing in the public output branches on this rounded value.
             "simulated_net": format(baseline + Decimal(result.value), "f"),
         }
+    return result
+
+
+def net_position(series: list[Decimal], index: int):
+    # Descending competition rank: all ties have the same position.
+    rank = 1 + sum(n > series[index] for n in series)
+    anomaly = index in anomaly_indices(series) if len(series) >= 4 else None
+    return rank, anomaly
+
+
+def exclude_expense(
+    book: Book, data: Dataset, budget: QueryBudget, month: str, receipt: str
+) -> Finding:
+    result = expense_finding(book, data, "exclude_expense")
+    spec = data.spec
+    if month and spec.month and month != spec.month:
+        raise ValueError("月份与授权查询不一致")
+    month = month or spec.month
+    if spec.group == "transactions" and not receipt:
+        raise AnswerIssue("流水模拟必须选择返回的 receipt，不能自动扩大为整类支出。")
+    if receipt:
+        if not book.scope.deep or spec.group != "transactions" or receipt not in data.receipts:
+            raise ValueError("未授权的交易代号")
+        _, _, entries = book.matching(spec)
+        items = [e for e in entries if e.transaction == data.receipts[receipt]]
+        day = str(items[0].day)
+        if month and month != day[:7]:
+            raise ValueError("交易不在所选月份")
+        month = day[:7]
+    else:
+        if not month or account_kind(spec.account) != "expenses" or spec.merchant:
+            raise AnswerIssue("整类模拟需要一个月和一个具体支出科目，不能自动排除全部支出。")
+        selected = Query(group="month", month=month, account=spec.account)
+        budget.admit(book, selected)
+        _, _, items = book.matching(selected)
+        day = ""
+
+    with localcontext(prec=book.precision):
+        removed = sum(
+            (e.number for e in items if account_kind(e.account) == "expenses"), Decimal(0)
+        )
+        if removed <= 0:
+            result.observation = "没有可排除的正支出"
+            return result
+        baseline = book.query(Query(group="month"))
+        if baseline.truncated:
+            raise ValueError("无法使用截断的月份序列")
+        values = [Decimal(r["net"]) for r in baseline.rows]
+        index = [r["label"] for r in baseline.rows].index(month)
+        original = values[index]
+        rank, anomaly = net_position(values, index)
+        values[index] += removed
+        new_rank, new_anomaly = net_position(values, index)
+
+    result.group = "month"
+    result.field = "net"
+    result.labels = [month]
+    result.value = format(removed, "f")
+    target = "该笔交易中选中的支出" if receipt else "当月该科目全部净支出"
+    result.observation = f"假设排除{target}，结余排名" + ("上升" if new_rank < rank else "不变")
+    if new_anomaly is None:
+        result.observation += "，月份不足，无法判断结余异常"
+    else:
+        result.observation += "，原结余" + ("异常" if anomaly else "未见异常")
+        result.observation += "，模拟后" + ("异常" if new_anomaly else "未见异常")
+    result.local = {
+        "selection": "receipt" if receipt else "category",
+        "date": day,
+        "baseline_net": format(original, "f"),
+        "simulated_net": format(values[index], "f"),
+        "baseline_rank": rank,
+        "simulated_rank": new_rank,
+        "baseline_anomaly": anomaly,
+        "simulated_anomaly": new_anomaly,
+    }
     return result

@@ -284,6 +284,9 @@ class Visibility:
         if group == "transactions":
             keys.update(("account", "merchant", "narration"))
         rows = []
+        if group == "transactions" and not result.query:
+            _, _, entries = self.book.matching(result.spec)
+            handles = {v: k for k, v in result.receipts.items()}
         for index, row in enumerate(result.rows[:MAX_SAMPLE]):
             if row.keys() != keys:
                 raise ValueError("无法安全发送此结果")
@@ -291,6 +294,15 @@ class Visibility:
             for field in VALUE_FIELDS:
                 item[field] = self.number(result.id, index, field, row[field], result.currency)
             if group == "transactions":
+                if not result.query:
+                    transaction = entries[index].transaction
+                    if transaction not in handles:
+                        ref = opaque("tx_")
+                        if ref in result.receipts:
+                            raise ValueError("交易代号重复")
+                        handles[transaction] = ref
+                        result.receipts[ref] = transaction
+                    item["receipt"] = handles[transaction]
                 item["merchant"] = self.name("merchant", row["merchant"])
                 item["account"] = self.name("account", row["account"])
                 if not self.scope.hide_note:

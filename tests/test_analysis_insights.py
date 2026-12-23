@@ -242,3 +242,154 @@ def test_no_budget_for_refund_only_category(ledger, monkeypatch):
     _, preview, _ = setup_run(client, monkeypatch, model, SCOPE)
     fact = run(client, preview)["report"]["turns"][0]["facts"][0]
     assert "无法模拟" in fact["observation"] and fact["local"] is None
+
+
+def unusual_month(ledger, extra=0):
+    for month in range(1, 5):
+        append(
+            ledger,
+            f"""
+2026-{month:02d}-02 * "salary"
+  Income:Salary -1000 CNY
+  Assets:Bank
+2026-{month:02d}-03 * "lunch"
+  Expenses:Food 100 CNY
+  Assets:Cash
+""",
+        )
+    append(
+        ledger,
+        f"""
+2026-03-05 * "Shop" "split order"
+  Expenses:Online 500.65 CNY
+  Expenses:Online 99.35 CNY
+  Assets:Cash
+2026-03-06 * "Shop" "refund"
+  Expenses:Online -50 CNY
+  Assets:Cash
+2026-03-07 * "other"
+  Expenses:Food {extra} CNY
+  Assets:Cash
+""",
+    )
+
+
+@pytest.mark.parametrize(
+    "deep,extra,amount,after,flag",
+    [
+        (False, 0, "550.00", "900.00", False),
+        (True, 0, "600.00", "950.00", False),
+        (True, 400, "600.00", "550.00", True),
+    ],
+)
+def test_counterfactual_recomputes_net_rank_and_anomaly_without_writing(
+    ledger, monkeypatch, deep, extra, amount, after, flag
+):
+    unusual_month(ledger, extra)
+    path = ledger.settings.ledger_dir / "txs/2026/08.bean"
+    before = path.read_bytes()
+    client = TestClient(create_app(ledger.settings))
+
+    def model(body, n):
+        if n == 1:
+            return reply(("list_accounts", {}))
+        if n == 2:
+            return reply(
+                (
+                    "get_statistics",
+                    {
+                        "group": "transactions" if deep else "month",
+                        "account": "Expenses:Online",
+                    },
+                )
+            )
+        if n == 3:
+            source = json.loads(body["messages"][-1]["content"])
+            if deep:
+                rows = source["rows"]
+                assert rows[0]["receipt"] == rows[1]["receipt"] != rows[2]["receipt"]
+                select = {"receipt": rows[0]["receipt"]}
+            else:
+                assert "receipt" not in str(source)
+                select = {"month": "2026-03"}
+            return reply(("exclude_expense", {"dataset": source["id"], **select}))
+        return reply(text="这是假设排除后的结余对比。")
+
+    scope = {
+        "start": "2026-01-01",
+        "end": "2026-04-30",
+        "currency": "CNY",
+        "mode": "deep" if deep else "summary",
+        "hide_note": True,
+        "hide_merchant": True,
+    }
+    _, preview, calls = setup_run(
+        client, monkeypatch, model, scope, "三月那笔网购是一次性的，去掉呢"
+    )
+    state = run(client, preview)
+    assert state["phase"] == "ready", state["note"]
+    fact = state["report"]["turns"][0]["facts"][0]
+    assert fact["value"] == amount
+    details = fact["local"]
+    assert details["selection"] == ("receipt" if deep else "category")
+    assert details["user_mentioned_once"] is True
+    assert details["simulated_net"] == after
+    assert details["baseline_anomaly"] is True and details["simulated_anomaly"] == flag
+    assert details["baseline_rank"] == 4
+    assert details["simulated_rank"] == (4 if flag else 1)
+    assert path.read_bytes() == before
+    for value in ("Shop", "split order", "500.65", "99.35", amount, after, "baseline_rank"):
+        assert value not in str(calls)
+
+
+def test_exclusion_does_not_expand_a_receipt_to_a_whole_category(ledger, monkeypatch):
+    unusual_month(ledger)
+    client = TestClient(create_app(ledger.settings))
+    scope = {"start": "2026-02-01", "end": "2026-03-31", "currency": "CNY", "mode": "deep"}
+
+    def model(body, n):
+        if n == 1:
+            return reply(("list_accounts", {}))
+        if n == 2:
+            return reply(
+                ("get_statistics", {"group": "transactions", "account": "Expenses:Online"})
+            )
+        if n == 3:
+            source = json.loads(body["messages"][-1]["content"])
+            default = {"dataset": source["id"], "month": "2026-03"}
+            return reply(
+                ("exclude_expense", default),
+                ("exclude_expense", default | {"receipt": "tx_expireda"}),
+                ("exclude_expense", default | {"receipt": source["rows"][0]["receipt"]}),
+            )
+        return reply(text="仅按该笔模拟，月份不足以判断是否异常。")
+
+    _, preview, calls = setup_run(client, monkeypatch, model, scope)
+    result = run(client, preview)
+    assert [s["ok"] for s in result["steps"][2:5]] == [False, False, True]
+    (fact,) = result["report"]["turns"][0]["facts"]
+    assert fact["local"]["simulated_anomaly"] is None
+    assert fact["local"]["user_mentioned_once"] is False
+    assert "tx_expireda" not in str(calls)
+
+
+def test_summary_exclusion_cannot_select_a_receipt(ledger, monkeypatch):
+    purchases(ledger)
+    client = TestClient(create_app(ledger.settings))
+
+    def model(body, n):
+        if n == 1:
+            schema = next(
+                t["function"] for t in body["tools"] if t["function"]["name"] == "exclude_expense"
+            )
+            assert "receipt" not in schema["parameters"]["properties"]
+            return reply(("get_statistics", {"group": "month"}))
+        if n == 2:
+            source = json.loads(body["messages"][-1]["content"])
+            return reply(("exclude_expense", {"dataset": source["id"], "receipt": "tx_expireda"}))
+        return reply(text="单笔模拟需要深度分析。")
+
+    _, preview, calls = setup_run(client, monkeypatch, model, SCOPE)
+    state = run(client, preview)
+    assert not state["steps"][1]["ok"]
+    assert "tx_expireda" not in str(calls)

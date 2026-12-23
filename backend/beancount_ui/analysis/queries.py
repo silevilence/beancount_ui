@@ -3,7 +3,7 @@
 import re
 import secrets
 from calendar import monthrange
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date
 from decimal import Decimal, localcontext
 from typing import Literal
@@ -66,6 +66,8 @@ class Dataset:
     rows: list[dict]
     truncated: bool
     query: str = ""
+    # Only references actually returned with the first page are selectable.
+    receipts: dict[str, int] = field(default_factory=dict)
 
 
 def period_label(day, grain):

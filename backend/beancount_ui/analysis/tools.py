@@ -8,7 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from .answers import AnswerIssue
 from .calculations import Calculation, calculate
-from .insights import REDUCTIONS, budget_excluded, purchases, simulate_budget
+from .insights import REDUCTIONS, budget_excluded, exclude_expense, purchases, simulate_budget
 from .privacy import QueryBudget, Visibility, monthly_extremes
 from .queries import GROUPS, Book, Query
 from .report import Chart, Layout, Section, Table
@@ -26,11 +26,17 @@ class Budget(Table):
     reduction: Literal[*REDUCTIONS]
 
 
+class Exclusion(Table):
+    month: str = Field(default="", pattern=r"^(?:\d{4}-(?:0[1-9]|1[0-2]))?$")
+    receipt: str = Field(default="", pattern=r"^(?:tx_[a-z]{8})?$")
+
+
 ANALYSES = {
     "calculate": Compute,
     "purchase_frequency": Table,
     "purchase_size": Table,
     "simulate_budget": Budget,
+    "exclude_expense": Exclusion,
 }
 
 
@@ -61,6 +67,7 @@ LABELS = {
     "purchase_frequency": "比较消费笔数和频率",
     "purchase_size": "比较单次消费和中位数",
     "simulate_budget": "模拟调减预算和结余",
+    "exclude_expense": "模拟排除支出并复算结余",
     "query_bql": "查询授权分录",
     "clarify": "需要补充条件",
     "finish_report": "完成分析",
@@ -95,10 +102,20 @@ def definitions(book: Book):
     fields["group"]["enum"] = [g for g in GROUPS if book.scope.permits(g)]
     if not book.scope.deep:
         del fields["merchant"]
+    exclude = tool(
+        "exclude_expense",
+        "假设排除指定月某一具体支出科目的全部净支出，用按该科目筛选的 dataset 和 month。"
+        "重算当月结余、排名和异常，不修改账本。"
+        + ("单笔须用 transactions 的 dataset 和其中的 receipt。" if book.scope.deep else ""),
+        Exclusion,
+    )
+    if not book.scope.deep:
+        del exclude["function"]["parameters"]["properties"]["receipt"]
     result = [
         tool("get_ledger_info", "查看报告允许的账本日期范围和币种"),
         tool("list_accounts", "查看范围内的实际收支科目。过滤科目请使用这里的完整名称"),
         stats,
+        exclude,
         tool(
             "calculate",
             "用 dataset 查询编号计算指定列。month 序列可选 trend、anomaly、growth（首末增幅）、"
@@ -255,6 +272,18 @@ class Tools:
                 raise AnswerIssue("不能用全期汇总代表刚才的月份，请按 focus_month 查询。")
             if name in {"purchase_frequency", "purchase_size"}:
                 return self.record(purchases(self.book, data, name))
+            if name == "exclude_expense":
+                if not self.book.scope.deep and "receipt" in args:
+                    raise ValueError("汇总分析不支持单笔模拟")
+                scenario = exclude_expense(
+                    self.book, data, self.budget, params.month, params.receipt
+                )
+                if scenario.local:
+                    # A mention is context only, never proof of which purchase was exceptional.
+                    scenario.local["user_mentioned_once"] = any(
+                        "一次性" in question for question in self.questions
+                    )
+                return self.record(scenario)
             if name == "simulate_budget":
                 if budget_excluded(data.spec.account, self.questions):
                     raise AnswerIssue("用户已排除该科目，请尊重限制，改用允许的科目或直接回答。")
