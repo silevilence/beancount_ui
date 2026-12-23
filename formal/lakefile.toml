@@ -1,0 +1,6 @@
+name = "amountPrivacy"
+version = "0.1.0"
+defaultTargets = ["L1"]
+
+[[lean_lib]]
+name = "L1"
