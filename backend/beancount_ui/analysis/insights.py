@@ -1,5 +1,6 @@
 """Read-only analyses. Only Finding.visible may cross the model boundary."""
 
+import re
 from calendar import monthrange
 from collections import defaultdict
 from datetime import date
@@ -7,9 +8,10 @@ from decimal import Decimal, localcontext
 from statistics import median
 
 from ..statistics import account_kind, periods
+from .answers import AnswerIssue
 from .calculations import Finding, rounded
 from .privacy import opaque
-from .queries import TIME, Book, Dataset, period_label
+from .queries import TIME, Book, Dataset, Query, period_label
 
 
 def direction(first, last):
@@ -95,3 +97,59 @@ def purchases(book: Book, data: Dataset, name: str) -> Finding:
         if partial:
             result.observation += "，含非完整时段"
         return result
+
+
+REDUCTIONS = {"five_percent": 5, "ten_percent": 10, "twenty_percent": 20}
+
+
+def budget_excluded(account: str, questions: list[str]) -> bool:
+    """Honor explicit exclusions, including ordinary names for example accounts."""
+    common = {
+        "food": ("餐饮", "吃饭", "伙食", "饮食"),
+        "meal": ("餐饮", "吃饭", "伙食", "饮食"),
+        "phone": ("手机", "话费", "通讯"),
+        "online": ("网购", "线上消费"),
+    }
+    names = set(account.casefold().split(":")[1:])
+    names.update(alias for key in list(names) for alias in common.get(key, ()))
+    for question in reversed(questions):
+        for clause in reversed(re.split(r"[。！？,，;；\n]", question.casefold())):
+            if not any(word in clause for word in names):
+                continue
+            if re.search(
+                r"(?:不想|不要|不|别)(?:再)?(?:动|压缩|减少|降低|削减|调整|砍|省)|排除", clause
+            ):
+                return True
+            if re.search(r"改为|改成|允许|可以|只调|只减", clause):
+                return False
+    return False
+
+
+def simulate_budget(book: Book, data: Dataset, reduction: str) -> Finding:
+    result = expense_finding(book, data, "simulate_budget")
+    spec = data.spec
+    if account_kind(spec.account) != "expenses" or spec.merchant:
+        raise AnswerIssue("请先按一个具体支出科目查询，不限定商家，不可调整所有科目。")
+    start, end, items = book.matching(spec)
+    percent = REDUCTIONS[reduction]
+    with localcontext(prec=book.precision):
+        expense = sum((e.number for e in items), Decimal(0))
+        if expense <= 0:
+            result.observation = "所选科目没有正的净支出，无法模拟"
+            return result
+        # The baseline is the entire authorized period, not the expense subset.
+        _, _, all_entries = book.matching(Query(group="month", month=spec.month))
+        baseline = -sum(e.number for e in all_entries)
+        result.value = rounded(expense * percent / 100)
+        result.observation = "模拟下调所选科目，其余收支不变，预计节省额见本地"
+        result.local = {
+            "start": str(start),
+            "end": str(end),
+            "reduction": percent,
+            "expense": format(expense, "f"),
+            "baseline_net": format(baseline, "f"),
+            # Apply the displayed saving for a reconcilable local balance.
+            # Nothing in the public output branches on this rounded value.
+            "simulated_net": format(baseline + Decimal(result.value), "f"),
+        }
+    return result

@@ -8,7 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from .answers import AnswerIssue
 from .calculations import Calculation, calculate
-from .insights import purchases
+from .insights import REDUCTIONS, budget_excluded, purchases, simulate_budget
 from .privacy import QueryBudget, Visibility, monthly_extremes
 from .queries import GROUPS, Book, Query
 from .report import Chart, Layout, Section, Table
@@ -20,6 +20,18 @@ class Empty(BaseModel):
 
 class Compute(Calculation):
     dataset: str
+
+
+class Budget(Table):
+    reduction: Literal[*REDUCTIONS]
+
+
+ANALYSES = {
+    "calculate": Compute,
+    "purchase_frequency": Table,
+    "purchase_size": Table,
+    "simulate_budget": Budget,
+}
 
 
 class Bql(Empty):
@@ -48,6 +60,7 @@ LABELS = {
     "calculate": "计算统计量与变化",
     "purchase_frequency": "比较消费笔数和频率",
     "purchase_size": "比较单次消费和中位数",
+    "simulate_budget": "模拟调减预算和结余",
     "query_bql": "查询授权分录",
     "clarify": "需要补充条件",
     "finish_report": "完成分析",
@@ -107,6 +120,12 @@ def definitions(book: Book):
             "只统计正支出交易，不能推断单价。",
             Table,
         ),
+        tool(
+            "simulate_budget",
+            "用只筛选一个具体支出科目的 dataset 模拟降低预算，其他收支不变。"
+            "仅选未被用户排除的科目和一个预设比例。本地显示节省额和同期完整结余。",
+            Budget,
+        ),
         tool("clarify", "确实需要补充信息或未获授权时提出追问", Clarify),
         tool("add_metric", "根据 dataset 编号自动合计收入、支出和净结余。", Table),
         tool("add_chart", "用 dataset 编号绘图。line 可用 both；pie 仅适合单列正数。", Chart),
@@ -152,6 +171,7 @@ class Tools:
     def __init__(self, book: Book, question: str = ""):
         self.book = book
         self.focus_month = ""
+        self.questions = [question]
         self.view = Visibility(book)
         self.budget = QueryBudget()
         self.layout = Layout(self.view, question)
@@ -160,6 +180,7 @@ class Tools:
         # Keep references within the same authorization. A cancelled branch must
         # never clear the parent's aliases or reset the shared drill-down budget.
         self.budget = previous.budget
+        self.questions = previous.questions[-3:] + self.questions
         self.view.names = previous.view.names.copy()
         self.view.originals = previous.view.originals.copy()
         self.layout.resume(previous.layout, context)
@@ -225,8 +246,8 @@ class Tools:
             )
         if name in {"get_statistics", "query_bql"}:
             return self.query(name, args)
-        if name in {"calculate", "purchase_frequency", "purchase_size"}:
-            params = (Compute if name == "calculate" else Table).model_validate(args)
+        if name in ANALYSES:
+            params = ANALYSES[name].model_validate(args)
             if params.dataset not in self.layout.datasets:
                 raise ValueError("无效查询编号")
             data = self.layout.datasets[params.dataset]
@@ -234,6 +255,10 @@ class Tools:
                 raise AnswerIssue("不能用全期汇总代表刚才的月份，请按 focus_month 查询。")
             if name in {"purchase_frequency", "purchase_size"}:
                 return self.record(purchases(self.book, data, name))
+            if name == "simulate_budget":
+                if budget_excluded(data.spec.account, self.questions):
+                    raise AnswerIssue("用户已排除该科目，请尊重限制，改用允许的科目或直接回答。")
+                return self.record(simulate_budget(self.book, data, params.reduction))
             if params.field == "net" and (data.spec.account or data.spec.merchant):
                 if data.spec.group != "month":
                     raise AnswerIssue("结余需同时包含收支。请使用不筛选科目和商家的月度查询。")

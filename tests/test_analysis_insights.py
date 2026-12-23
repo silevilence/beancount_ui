@@ -147,3 +147,98 @@ def test_purchase_size_is_per_receipt_not_unit_price(
         assert "无法比较" in observation
     assert "单价" not in observation
     assert "3340.00" not in wire and "per_30_days" not in wire
+
+
+def test_budget_keeps_other_expenses_and_income_and_never_returns_numbers(ledger, monkeypatch):
+    purchases(ledger)
+    append(
+        ledger,
+        """
+2026-07-20 * "Shop" "bill"
+  Expenses:Online 100 CNY
+  Assets:Cash
+
+2026-07-21 * "salary"
+  Income:Salary -200 CNY
+  Assets:Bank
+""",
+    )
+    client = TestClient(create_app(ledger.settings))
+
+    def model(body, n):
+        if n == 1:
+            return reply(("list_accounts", {}))
+        if n == 2:
+            return reply(("get_statistics", {"group": "month", "account": "Expenses:Food"}))
+        if n == 3:
+            source = json.loads(body["messages"][-1]["content"])
+            return reply(
+                *[
+                    ("simulate_budget", {"dataset": source["id"], "reduction": level})
+                    for level in ["ten_percent", "twenty_percent"]
+                ]
+            )
+        return reply(text="本地结果对比了餐饮预算方案，其他收支保持不变。")
+
+    _, preview, calls = setup_run(client, monkeypatch, model, SCOPE, "不要动网购，只调整餐饮")
+    state = run(client, preview)
+    assert state["phase"] == "ready"
+    facts = state["report"]["turns"][0]["facts"]
+    assert [f["value"] for f in facts] == ["14.77", "29.53"]
+    assert facts[0]["local"] == {
+        "start": "2026-06-16",
+        "end": "2026-07-31",
+        "reduction": 10,
+        "expense": "147.65",
+        "baseline_net": "-47.65",
+        "simulated_net": "-32.88",
+    }
+    assert facts[1]["local"]["simulated_net"] == "-18.12"
+    for marker in ("147.65", "14.77", "29.53", "-47.65", "-32.88", "simulated_net"):
+        assert marker not in str(calls)
+
+
+@pytest.mark.parametrize(
+    ("question", "reduction"),
+    [("不要压缩餐饮和手机费", "five_percent"), ("预算", "13.57"), ("预算", "90_percent")],
+)
+def test_budget_rejects_excluded_category_and_arbitrary_rates(
+    ledger, monkeypatch, question, reduction
+):
+    purchases(ledger)
+    client = TestClient(create_app(ledger.settings))
+
+    def model(body, n):
+        if n == 1:
+            return reply(("list_accounts", {}))
+        if n == 2:
+            return reply(("get_statistics", {"group": "month", "account": "Expenses:Food"}))
+        if n == 3:
+            source = json.loads(body["messages"][-1]["content"])
+            return reply(("simulate_budget", {"dataset": source["id"], "reduction": reduction}))
+        return reply(text="请改用已授权的其他类别。")
+
+    _, preview, calls = setup_run(client, monkeypatch, model, SCOPE, question)
+    state = run(client, preview)
+    assert not state["steps"][2]["ok"]
+    assert not state["report"]["turns"][0]["facts"]
+    assert "13.57" not in str(calls) and "90_percent" not in str(calls)
+
+
+def test_no_budget_for_refund_only_category(ledger, monkeypatch):
+    append(ledger, '2026-06-19 * "refund"\n  Expenses:Food -12.35 CNY\n  Assets:Cash\n')
+    client = TestClient(create_app(ledger.settings))
+
+    def model(body, n):
+        if n == 1:
+            return reply(("list_accounts", {}))
+        if n == 2:
+            return reply(("get_statistics", {"group": "month", "account": "Expenses:Food"}))
+        if n == 3:
+            source = json.loads(body["messages"][-1]["content"])
+            return reply(("simulate_budget", {"dataset": source["id"], "reduction": "ten_percent"}))
+        return reply(text="所选期间没有可调减的支出。")
+
+    _, preview, _ = setup_run(client, monkeypatch, model, SCOPE)
+    fact = run(client, preview)["report"]["turns"][0]["facts"][0]
+    assert "无法模拟" in fact["observation"] and fact["local"] is None
