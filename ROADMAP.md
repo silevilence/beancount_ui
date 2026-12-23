@@ -7,16 +7,18 @@
 
 ## 🚧 开发中 (In Progress)
 
-- [ ] **发布 V1.0.0 AI 连续追问、消费分析与预算模拟**（版本发布）
-    Status: ready-for-agent
-    - [ ] 同步前后端版本和锁文件，按正式版本提取更新日志，核对金额保护的可见范围和限制。
-    - [ ] 推送发布提交与标签，核对两套系统的检查、Lean 证明、容器验收、GitHub Release 和 GHCR 镜像。
-    - 依赖：已完成的「用真实模型验收新增分析工具并核对 L1 发布声明」。
-    - 验收：标签指向发布提交，Release 正文与更新日志一致，版本镜像和 latest 的摘要与发布记录相符。
-
 ## ✅ 已完成 (Completed)
 
 按主题查看 · [AI 分析报告与金额保护](#ai-分析报告与金额保护) · [只读 MCP 与网页 AI 查询](#外部-agent-只读-mcp-与网页-ai-自然语言查询) · [Grocy 联动与独立订单收货](#grocy-联动与独立订单收货) · [统计图表](#统计图表第一版)
+
+- [x] **发布 V1.0.0 AI 连续追问、消费分析与预算模拟**（版本发布）
+    Status: ready-for-agent
+    - [x] 同步前后端版本和锁文件，按正式版本提取更新日志，核对金额保护的可见范围和限制。
+    - [x] 推送发布提交与标签，核对两套系统的检查、Lean 证明、容器验收、GitHub Release 和 GHCR 镜像。
+    - 依赖：已完成的「用真实模型验收新增分析工具并核对 L1 发布声明」。
+    - 验收：标签指向发布提交，Release 正文与更新日志一致，版本镜像和 latest 的摘要与发布记录相符。
+    - 2026-12-23 验证：[V1.0.0 正式版](https://github.com/silevilence/beancount_ui/releases/tag/V1.0.0) 对应提交 `ac4bdef`，已核对标签、发布正文与[更新日志](changelog.md#v100)。[发布流水线](https://github.com/silevilence/beancount_ui/actions/runs/51237841265) 首次运行通过。Linux 和 Windows 各通过 685 项后端测试、跳过 1 项，前端各通过 522 项。金额保护与 Lean 对照 16 项通过，普通容器和 NAS 用户挂载验收均通过。
+    - 发布时 `ghcr.io/silevilence/beancount_ui:V1.0.0` 与 `latest` 的镜像摘要均为 `sha256:1bd17b33b6b5031c76540f836009237c92bd54df06d0a24349ab8943a42899e2`。按版本、摘要、发布提交和 `linux/amd64` 平台重建清单，文件大小与 SHA-256 均匹配 Release 附件 `image.txt`。仅核对仓库元数据和发布记录，未重新下载镜像。
 
 - [x] **修复连续追问的用语遮蔽、无依据推断、商家合计和相对月份**（1—2 天）
     Status: ready-for-agent
