@@ -146,6 +146,8 @@ structure Public where
   calls : Nat := 0
   failures : Nat := 0
   turns : Nat := 0
+  betweenTurns : Bool := false
+  created : List (Nat × Nat) := []
   stopped : Bool := false
   deriving Repr, DecidableEq
 

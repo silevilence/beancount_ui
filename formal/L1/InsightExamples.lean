@@ -24,6 +24,6 @@ def tryTool (op : Insight) (q : Query := selected) (s : Scope := deep) :=
 #guard (tryTool (.exclude_expense none (some 40)) {group := .transactions}).isNone
 #guard (tryTool (.exclude_expense none (some 4)) {group := .transactions}).isSome
 #guard (tryTool (.exclude_expense (some 4) none) {selected with group := .transactions}).isNone
-#guard (admit sample {selected with month := some 4} {small := [4]}).isNone
+#guard (allowFilter sample {selected with month := some 4} {small := [4]}).isNone
 
 end L1.Examples

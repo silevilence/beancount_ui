@@ -39,3 +39,12 @@ Python 文件均位于 [backend/beancount_ui/analysis](../backend/beancount_ui/a
 | exclude_expense | runInsight、simulateExclusion | 单笔需深度权限及已显示的交易代号，选择器在模型内表示为对应样例行位置。整类模拟再次检查月度细分限制。每次以原始账本重算。 |
 
 模型的交易序号只用于本地合并同笔分录。对外只保留同一查询中哪些行使用了同一随机代号。不会把原始交易序号、金额或净支出比例发给模型。
+
+
+## 多轮定理
+
+- [Session.lean](L1/Session.lean) 中 `decisions_scale` 调用查询、计算、新工具三个等式和 `canonical_scale`。所有依赖金额的模型输入集中在 `Decisions`，包括饼图是否可用、样本重叠和失败。 `step_safe` 比较一对步骤的回复和后继状态。金额代号用分配顺序和抽象随机符号表示，表格数据行有固定数量的引用，已知引用可以复用。
+- [Theorem.lean](L1/Theorem.lean) 中 `trace_scale` 对随机输入列表做归纳，策略下一步可以读取全部历史，停止和失败也属于观察。任意相同随机输入逐点得到相同记录，因而用同一独立分布采样时结果同分布。无需假设某个特定大模型会遵守提示词。
+- `L1_unbounded` 使用两倍副本。`L1_bounded` 从 `Legal cap` 的两种情形分别构造两倍或一半的副本，并用 `fits` 证明没有越界。目标值和副本值都非零。`protectedPosting` 覆盖任意非零分录，`noDecoder` 覆盖非零加权和，包括按固定元数据选取的收支、结余、差额。没有声称有限货币域的每个边界输入都满足 `Legal`。
+- 会话是公开逻辑协议的抽象，按步骤展开批量请求，外部取消和超时作为共同输入，文本规则、日期映射、代号实际字符串、工具分批、历史裁剪与过期不逐行复刻。`postProcessing` 允许改变这些处理方式，前提是它们只依赖相同的公开输入与 `Decisions`。Python 是否满足这个前提仍需单独验证。
+- [SessionExamples.lean](L1/SessionExamples.lean) 检查依赖前一步编号的自适应追问、碰撞、失败和有限边界。`L1.lean` 打印定理的公理依赖，基础逻辑允许 `propext`、`Classical.choice`、`Quot.sound`。不使用占位证明。

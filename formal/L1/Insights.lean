@@ -15,7 +15,7 @@ inductive Insight where
   | exclude_expense (month : Option Nat) (receipt : Option Nat)
   deriving Repr, DecidableEq
 
-def admit (book : Ledger) (q : Query) (b : Budget) : Option Budget := Id.run do
+def allowFilter (book : Ledger) (q : Query) (b : Budget) : Option Budget := Id.run do
   let a := if q.account == some "Expenses" || q.account == some "Income" then none else q.account
   let key := (a, q.merchant, q.month)
   if key == (none, none, none) || b.filters.contains key then return some b
@@ -118,7 +118,7 @@ def runInsight (s : Scope) (q : Query) (op : Insight) (b : Budget)
       let month ← requested
       guard (q.group != .transactions && category q && s.months.contains month)
       let filter : Query := {group := .month, account := q.account, month := some month}
-      let next ← admit book filter b
+      let next ← allowFilter book filter b
       let result ← simulateExclusion s book month (book.filter (matchesQuery filter)) false
       return (result, next)
 
