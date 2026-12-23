@@ -48,3 +48,19 @@ Python 文件均位于 [backend/beancount_ui/analysis](../backend/beancount_ui/a
 - `L1_unbounded` 使用两倍副本。`L1_bounded` 从 `Legal cap` 的两种情形分别构造两倍或一半的副本，并用 `fits` 证明没有越界。目标值和副本值都非零。`protectedPosting` 覆盖任意非零分录，`noDecoder` 覆盖非零加权和，包括按固定元数据选取的收支、结余、差额。没有声称有限货币域的每个边界输入都满足 `Legal`。
 - 会话是公开逻辑协议的抽象，按步骤展开批量请求，外部取消和超时作为共同输入，文本规则、日期映射、代号实际字符串、工具分批、历史裁剪与过期不逐行复刻。`postProcessing` 允许改变这些处理方式，前提是它们只依赖相同的公开输入与 `Decisions`。Python 是否满足这个前提仍需单独验证。
 - [SessionExamples.lean](L1/SessionExamples.lean) 检查依赖前一步编号的自适应追问、碰撞、失败和有限边界。`L1.lean` 打印定理的公理依赖，基础逻辑允许 `propext`、`Classical.choice`、`Quot.sound`。不使用占位证明。
+
+
+## 复现 CI 检查
+
+在仓库根目录使用项目锁定的 Python 环境和 `lean-toolchain` 指定的 Lean 版本运行以下命令。日常运行应用和默认的 Python 测试都不依赖 Lean。
+
+```sh
+uv run --locked pytest -q -s formal/test_l1.py tests/test_analysis_l1.py
+uv run --locked pytest -q tests/test_analysis_l1.py -k "generated_pairs and 301"
+```
+
+- [formal/test_l1.py](test_l1.py) 构建 Lean，核对 17 个定理的公理依赖，检查缺项、额外公理和占位证明。[Parity.lean](Parity.lean) 和 Python 从相同的五个月样例计算月份、极值、交易归属、19 种操作各三列的判断及四种新工具的结果。比较的是可见标签、说明和代号类型。
+- [test_analysis_l1.py](../tests/test_analysis_l1.py) 比较受保护的工具名、参数名、权限、分组、计算和模拟选项与 Lean 枚举。新增工具要登记请求、可观察判断和对应算例。三个会话入口分别是 `get_ledger_info`、`list_accounts` 和 `get_statistics`，计算入口是 `calculate` 和上表四个工具。报告组件 `add_table`、`add_metric`、`add_chart`、`add_section` 以及 `finish_answer`、`finish_report` 和 `clarify` 由 `step_safe` 覆盖。保护开启时不提供 `query_bql`。
+- 成对账本用固定种子和倍数生成。测试编号保留种子、倍数和权限，如 `301-100-deep`。复现失败时按第二条命令替换种子，将触发数据和操作顺序保留为回归用例。两次运行在随机源配对，逐字比较实际请求，连同引用复用、图表降级、拒绝、重试和历史一起检查。检查器自测会注入明文、绝对门槛、错误差异、错误复用及未登记工具。
+
+这些是有限样例。调整已有工具的业务含义仍需人工复核，不应从 CI 通过推断整个应用已经得到程序级证明。

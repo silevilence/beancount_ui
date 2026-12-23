@@ -1,6 +1,8 @@
 import L1.SessionExamples
 
 #print axioms L1.step_safe
+#print axioms L1.decisions_scale
+#print axioms L1.trace_scale
 #print axioms L1.L1_bounded
 #print axioms L1.L1_unbounded
 #print axioms L1.protectedPosting

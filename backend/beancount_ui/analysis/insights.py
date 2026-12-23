@@ -9,7 +9,7 @@ from statistics import median
 
 from ..statistics import account_kind, periods
 from .answers import AnswerIssue
-from .calculations import Finding, anomaly_indices, rounded
+from .calculations import Finding, Insight, anomaly_indices, rounded
 from .privacy import QueryBudget, opaque
 from .queries import TIME, Book, Dataset, Query, period_label
 
@@ -18,7 +18,7 @@ def direction(first, last):
     return "增加" if last > first else "减少" if last < first else "持平"
 
 
-def expense_finding(book: Book, data: Dataset, name: str):
+def expense_finding(book: Book, data: Dataset, name: Insight):
     if (
         data.truncated
         or data.query
@@ -30,7 +30,7 @@ def expense_finding(book: Book, data: Dataset, name: str):
     return Finding(opaque("f_"), data.id, data.spec.group, name, "expenses", data.currency)
 
 
-def purchases(book: Book, data: Dataset, name: str) -> Finding:
+def purchases(book: Book, data: Dataset, name: Insight) -> Finding:
     result = expense_finding(book, data, name)
     grain = data.spec.group
     if grain not in TIME:

@@ -13,6 +13,7 @@ from .privacy import Visibility, opaque
 from .queries import TIME, Book, Dataset, Entry, aggregate
 
 Field = Literal["income", "expenses", "net"]
+Insight = Literal["purchase_frequency", "purchase_size", "simulate_budget", "exclude_expense"]
 Operation = Literal[
     "sum",
     "difference",
@@ -47,7 +48,7 @@ class Finding:
     id: str
     dataset: str
     group: str
-    operation: Operation
+    operation: Operation | Insight
     field: Field
     unit: str
     observation: str = ""

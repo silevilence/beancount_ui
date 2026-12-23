@@ -7,6 +7,17 @@ on:
 permissions:
   contents: read
 jobs:
+  amount-privacy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - uses: leanprover/lean-action@v1
+        with:
+          lake-package-directory: formal
+          auto-config: 'false'
+          build: 'false' # The explicit pytest target builds before checking theorems.
+      - run: uv run --locked pytest -q -s formal/test_l1.py tests/test_analysis_l1.py
   checks:
     strategy:
       matrix:
