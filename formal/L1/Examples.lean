@@ -2,7 +2,7 @@ import L1.Statistics
 
 namespace L1.Examples
 
-def scope : Scope := ⟨false, true, true, [1,2,3,4,5], []⟩
+def scope : Scope := {deep := false, hideNote := true, hideMerchant := true, months := [1,2,3,4,5]}
 
 def cost (m : Nat) (x : Int) (a : String := "Expenses:Food") : Posting :=
   ⟨⟨m,m,m,m,a,"Cafe","lunch",false⟩,x⟩

@@ -25,3 +25,17 @@ Python 文件均位于 [backend/beancount_ui/analysis](../backend/beancount_ui/a
 | contribution、recurring | calculations.category_history | calculation_scale / history | 增额与增幅排序不同、连续三个月有非零活动 |
 
 `Examples.lean` 用可计算的命题核对边界。`Basic.lean` 中两个反例展示直接暴露绝对阈值或舍入后的判零会导致差异。它们不属于允许操作。
+
+
+## 消费分析和模拟
+
+四个接口由 `Insights.lean` 的 `insight_scale` 全称量化。它证明工具结果和查询限制状态（包括重叠小样本拒绝）一起保持一致。`selected_scale`、`expense_scale` 和 `mean_direction_scale` 还单独核对未约去单位时的筛选、求和与笔均方向。对应的程序入口在 `insights.py`，接口算例在 [test_analysis_insights.py](../tests/test_analysis_insights.py)。
+
+| 工具 | 分支 | 权限和对照样例 |
+| --- | --- | --- |
+| purchase_frequency | purchases、receiptValues | 时间分组，按交易合并，净额非正不计。首末期天数来自公开日历，部分时段标识取自实际查询区间。 |
+| purchase_size | purchases、twiceMedian | 复用消费笔数，只比较交叉乘积和双倍中位数，空期不猜测。 |
+| simulate_budget | simulate | 用户限制依据公开问题，预设档位来自请求。没有正净支出时拒绝模拟，本地四舍五入不影响外发判断。 |
+| exclude_expense | runInsight、simulateExclusion | 单笔需深度权限及已显示的交易代号，选择器在模型内表示为对应样例行位置。整类模拟再次检查月度细分限制。每次以原始账本重算。 |
+
+模型的交易序号只用于本地合并同笔分录。对外只保留同一查询中哪些行使用了同一随机代号。不会把原始交易序号、金额或净支出比例发给模型。

@@ -68,7 +68,9 @@ def extremes (f : Field) (rows : List Row) : Option (String × String) := do
 
 structure QueryView where
   labels : List String
-  details : List (String × String × Option String)
+  -- The first matching position encodes equivalence of opaque receipt
+  -- handles within this dataset. It is not the original transaction id.
+  details : List (Nat × String × String × Option String)
   truncated : Bool
   sampleOnly : Bool
   extrema : List (Option (String × String))
@@ -82,7 +84,8 @@ def queryView (s : Scope) (q : Query) (ps : Ledger) : Option QueryView :=
   let rows := aggregate s q selected
   let details := if q.group == .transactions then
       (selected.take 40).map fun p =>
-        (p.key.account, p.key.merchant, if s.hideNote then none else some p.key.note)
+        (selected.findIdx fun x => x.key.transaction == p.key.transaction,
+          p.key.account, p.key.merchant, if s.hideNote then none else some p.key.note)
     else []
   let extrema := if q.group == .month && q.account.isNone && q.merchant.isNone &&
       rows.length <= 40 && rows.length >= 2 then

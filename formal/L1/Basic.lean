@@ -91,6 +91,8 @@ structure Scope where
   months : List Nat
   -- All authorized days in order, including days without postings.
   calendar : List (Nat × Nat × Nat) := []  -- day, week, month
+  shortMonths : List Nat := []
+  shortWeeks : List Nat := []
   deriving Repr, DecidableEq
 
 inductive Group where
@@ -126,10 +128,18 @@ structure Finding where
   slot : Slot := .absent
   deriving Repr, DecidableEq
 
+abbrev FilterKey := Option String × Option String × Option Nat
+
+structure Budget where
+  filters : List FilterKey := []
+  small : List Nat := []
+  deriving Repr, DecidableEq
+
 -- Public state stores query recipes, not amounts. A local result can be
 -- recomputed from the raw ledger, but is not an input to the strategy.
 structure Public where
   scope : Scope
+  budget : Budget := {}
   sources : List (Nat × Query) := []
   findings : List (Nat × Finding) := []
   used : List Nat := []
