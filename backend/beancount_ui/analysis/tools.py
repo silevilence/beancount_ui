@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from .answers import AnswerIssue
 from .calculations import Calculation, calculate
+from .insights import purchases
 from .privacy import QueryBudget, Visibility, monthly_extremes
 from .queries import GROUPS, Book, Query
 from .report import Chart, Layout, Section, Table
@@ -45,6 +46,7 @@ LABELS = {
     "list_accounts": "查找收支科目",
     "get_statistics": "汇总账本收支",
     "calculate": "计算统计量与变化",
+    "purchase_frequency": "比较消费笔数和频率",
     "query_bql": "查询授权分录",
     "clarify": "需要补充条件",
     "finish_report": "完成分析",
@@ -91,6 +93,12 @@ def definitions(book: Book):
             "rank 降序。share 同时在本地显示最高项名称、金额及其占比。"
             "sum 合计全部行，未筛选商家时不能代表某一家。按商家分组后用 max 查最高商家合计。",
             Compute,
+        ),
+        tool(
+            "purchase_frequency",
+            "用按月、周或日分组的 dataset 比较首末期账本消费笔数和按天折算的频率。"
+            "同一交易的支出合并，退款不算购买。不可据此推断实际就餐次数。",
+            Table,
         ),
         tool("clarify", "确实需要补充信息或未获授权时提出追问", Clarify),
         tool("add_metric", "根据 dataset 编号自动合计收入、支出和净结余。", Table),
@@ -210,13 +218,15 @@ class Tools:
             )
         if name in {"get_statistics", "query_bql"}:
             return self.query(name, args)
-        if name == "calculate":
-            params = Compute.model_validate(args)
+        if name in {"calculate", "purchase_frequency"}:
+            params = (Compute if name == "calculate" else Table).model_validate(args)
             if params.dataset not in self.layout.datasets:
                 raise ValueError("无效查询编号")
             data = self.layout.datasets[params.dataset]
             if self.focus_month and not data.spec.month:
                 raise AnswerIssue("不能用全期汇总代表刚才的月份，请按 focus_month 查询。")
+            if name == "purchase_frequency":
+                return self.record(purchases(self.book, data, name))
             if params.field == "net" and (data.spec.account or data.spec.merchant):
                 if data.spec.group != "month":
                     raise AnswerIssue("结余需同时包含收支。请使用不筛选科目和商家的月度查询。")
@@ -235,10 +245,7 @@ class Tools:
             result = calculate(self.book, data, params)
             if data.id != params.dataset:
                 result.observation = "按同期间全部收支计算结余 " + result.observation
-            if result.id in self.layout.findings:
-                raise ValueError("计算编号重复")
-            self.layout.findings[result.id] = result
-            return Outcome(result.visible(self.view))
+            return self.record(result)
         if name == "clarify":
             topic = Clarify.model_validate(args).topic
             return Outcome({}, "clarification", CLARIFICATIONS[topic])
@@ -249,6 +256,13 @@ class Tools:
             Empty.model_validate(args)
             return Outcome({}, "ready")
         raise ValueError("未开放的工具")
+
+    def record(self, result):
+        if result.id in self.layout.findings:
+            raise ValueError("计算编号重复")
+        visible = result.visible(self.view)
+        self.layout.findings[result.id] = result
+        return Outcome(visible)
 
     def query(self, name, args):
         if name == "query_bql":

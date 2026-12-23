@@ -58,6 +58,8 @@ class Finding:
     fastest_growth: list[str] = list_field(default_factory=list)
     rows: list[dict] = list_field(default_factory=list)
 
+    local: dict | None = None  # Additional browser-only calculations, never projected.
+
     def visible(self, view: Visibility):
         return {
             "id": self.id,

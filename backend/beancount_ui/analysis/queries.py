@@ -40,6 +40,8 @@ class Entry:
     merchant: str
     narration: str
     number: Decimal
+    # Internal snapshot identity shared by all the postings of a transaction.
+    transaction: int = 0
 
     def detail(self):
         return {
@@ -121,8 +123,8 @@ class Book:
         self.scope = scope
         self.today = current_day()
         self.entries = [
-            Entry(tx.date, p.account, tx.payee or "", tx.narration or "", p.units.number)
-            for tx in snapshot.entries
+            Entry(tx.date, p.account, tx.payee or "", tx.narration or "", p.units.number, index)
+            for index, tx in enumerate(snapshot.entries)
             if isinstance(tx, data.Transaction) and scope.start <= tx.date <= scope.end
             for p in tx.postings
             if p.units.currency == scope.currency and account_kind(p.account)
