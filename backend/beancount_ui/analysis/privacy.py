@@ -21,9 +21,11 @@ WORD_NUMBER = (
     r"fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|"
     r"sixty|seventy|eighty|ninety|hundred|thousand|million|billion|trillion"
 )
+CURRENCY_WORD = r"dollars?|cents?|yuan|euros?|pounds?|usd|cny|rmb|eur|gbp|jpy|元|块"
 SPELLED = re.compile(
-    rf"(?<![a-z])(?:{WORD_NUMBER})(?![a-z])|"
-    rf"(?:{WORD_NUMBER})(?:[a-z]*?)(?:dollars?|cents?|yuan|euros?|pounds?|usd|cny|rmb|元|块)",
+    rf"(?<![a-z])(?:{CURRENCY_WORD})?(?:{WORD_NUMBER})(?:(?:and|point)?(?:{WORD_NUMBER}))*"
+    rf"(?:{CURRENCY_WORD})?(?![a-z])|"
+    rf"(?:{WORD_NUMBER})[a-z]*?(?:{CURRENCY_WORD})",
     re.I,
 )
 COUNT = re.compile(
@@ -120,6 +122,14 @@ class Reference:
 
 def opaque(prefix):
     return prefix + "".join(secrets.choice(string.ascii_lowercase) for _ in range(8))
+
+
+def unique_alias(prefix, taken):
+    for _ in range(4):
+        candidate = opaque(prefix)
+        if not taken(candidate):
+            return candidate
+    raise ValueError("未能分配唯一引用")
 
 
 class Visibility:
@@ -226,12 +236,7 @@ class Visibility:
             or (field, alias) in self.originals
         ):
             prefix = {"account": "科目_", "merchant": "商家_", "narration": "摘要_"}[field]
-            for _ in range(4):
-                alias = opaque(prefix)
-                if (field, alias) not in self.originals:
-                    break
-            else:
-                raise ValueError("未能分配唯一名称")
+            alias = unique_alias(prefix, lambda name: (field, name) in self.originals)
         self.names[field, value] = alias
         self.originals[field, alias] = value
         return alias
@@ -251,12 +256,10 @@ class Visibility:
             return value
         key = dataset, index, field
         if key not in self.tokens:
-            for _ in range(4):
-                token = "{{" + opaque("p_" if unit == "%" else "m_") + "}}"
-                if token not in self.values:
-                    break
-            else:
-                raise ValueError("未能分配唯一数值引用")
+            alias = unique_alias(
+                "p_" if unit == "%" else "m_", lambda name: "{{" + name + "}}" in self.values
+            )
+            token = "{{" + alias + "}}"
             self.tokens[key] = token
             self.values[token] = Reference(dataset, field, value, unit)
         return self.tokens[key]
@@ -298,9 +301,7 @@ class Visibility:
                 if not result.query:
                     transaction = entries[index].transaction
                     if transaction not in handles:
-                        ref = opaque("tx_")
-                        if ref in result.receipts:
-                            raise ValueError("交易代号重复")
+                        ref = unique_alias("tx_", lambda name: name in result.receipts)
                         handles[transaction] = ref
                         result.receipts[ref] = transaction
                     item["receipt"] = handles[transaction]

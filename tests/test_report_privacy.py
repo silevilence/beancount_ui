@@ -89,9 +89,19 @@ def test_spelled_amounts_in_authorized_metadata_are_not_sent(ledger):
     assert row["narration"].startswith("摘要_")
     assert view.name("account", "Expenses:Phone") == "Expenses:Phone"
     assert view.name("account", "Expenses:FiftyYuan").startswith("科目_")
+    for field, name in (
+        ("merchant", "RMBTwenty"),
+        ("narration", "TwentyFive CNY"),
+        ("narration", "USDOneHundredAndSix"),
+        ("account", "Expenses:CNYTwenty"),
+    ):
+        assert name not in view.name(field, name)
+        assert "已隐藏" in view.question(name)
     assert "fifty" not in view.question("是 fifty yuan 还是 fifty dollars？")
     assert "已隐藏" in view.question("Paid exactly fifty yuan，ThirtyFiveDollars")
     assert result.rows[0]["narration"] == "Paid exactly fifty yuan"
+    summary = Visibility(Book(ledger, book.scope.model_copy(update={"mode": "summary"})))
+    assert summary.name("account", "Expenses:CNYTwenty").startswith("科目_")
 
 
 def test_normalize_hidden_text_before_replacing_aliases_and_short_encoded_amounts(ledger):
