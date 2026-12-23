@@ -1,7 +1,7 @@
 """Bind report components to evidence. Only the local response contains restored values."""
 
 from dataclasses import asdict
-from decimal import Decimal
+from decimal import Decimal, localcontext
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict
@@ -57,7 +57,7 @@ def supported(chart: Chart, data: Dataset):
     if chart.field == "net" or len(rows) > 10:
         return False
     values = [Decimal(r[chart.field]) for r in rows]
-    return min(values) >= 0 and sum(values) > 0
+    return min(values) >= 0 and max(values) > 0
 
 
 def local_conditions(view: Visibility, spec: Query):
@@ -86,9 +86,10 @@ def source(view: Visibility, data: Dataset):
 
     total = None
     if rows and not data.truncated:
-        total = totals(
-            sum(Decimal(r["income"]) for r in rows), sum(Decimal(r["expenses"]) for r in rows)
-        )
+        with localcontext(prec=view.book.precision):
+            total = totals(
+                sum(Decimal(r["income"]) for r in rows), sum(Decimal(r["expenses"]) for r in rows)
+            )
     details = []
     more = False
     if scope.deep and spec.group != "transactions":

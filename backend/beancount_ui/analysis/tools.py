@@ -235,6 +235,8 @@ class Tools:
             result = calculate(self.book, data, params)
             if data.id != params.dataset:
                 result.observation = "按同期间全部收支计算结余 " + result.observation
+            if result.id in self.layout.findings:
+                raise ValueError("计算编号重复")
             self.layout.findings[result.id] = result
             return Outcome(result.visible(self.view))
         if name == "clarify":
@@ -266,6 +268,8 @@ class Tools:
             )
             self.budget.admit(self.book, spec)
             result = self.book.query(spec)
+        if result.id in self.layout.datasets:
+            raise ValueError("查询编号重复")
         visible = self.view.dataset(result)
         if result.spec.month:
             visible["month"] = result.spec.month

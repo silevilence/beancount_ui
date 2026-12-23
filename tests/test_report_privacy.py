@@ -49,6 +49,16 @@ def test_visibility_preserves_local_precision_and_only_exposes_opaque_references
         view.resolve(token)
 
 
+def test_random_reference_collision_never_rebinds_a_slot(ledger, monkeypatch):
+    view = Visibility(book_with_amounts(ledger))
+    letters = iter("a" * 16 + "b" * 8)
+    monkeypatch.setattr("secrets.choice", lambda _: next(letters))
+    first = view.number("a", 0, "expenses", "1.10", "CNY")
+    second = view.number("a", 1, "expenses", "9.90", "CNY")
+    assert first != second
+    assert view.resolve(first).value == "1.10" and view.resolve(second).value == "9.90"
+
+
 def test_hidden_fields_stay_hidden_with_amount_disclosure(ledger):
     book = book_with_amounts(
         ledger, protect=False, share_amounts=True, hide_merchant=True, hide_note=True
@@ -61,6 +71,27 @@ def test_hidden_fields_stay_hidden_with_amount_disclosure(ledger):
     with pytest.raises(ValueError):
         view.filter("merchant", "街角 ７７８９.８９ 元")
     assert "街角" not in view.question("分析街角 ７７８９.８９ 元的消费")
+
+
+def test_spelled_amounts_in_authorized_metadata_are_not_sent(ledger):
+    path = ledger.settings.ledger_dir / "txs/2026/08.bean"
+    path.write_text(
+        path.read_text(encoding="utf-8")
+        .replace("街角食堂", "ThirtyFiveDollars")
+        .replace("午饭", "Paid exactly fifty yuan"),
+        encoding="utf-8",
+    )
+    book = Book(ledger, Scope(start="2026-09-01", end="2026-09-30", currency="CNY", mode="deep"))
+    view = Visibility(book)
+    result = book.query(Query(group="transactions", account="Expenses"))
+    row = view.dataset(result)["rows"][0]
+    assert row["merchant"].startswith("商家_")
+    assert row["narration"].startswith("摘要_")
+    assert view.name("account", "Expenses:Phone") == "Expenses:Phone"
+    assert view.name("account", "Expenses:FiftyYuan").startswith("科目_")
+    assert "fifty" not in view.question("是 fifty yuan 还是 fifty dollars？")
+    assert "已隐藏" in view.question("Paid exactly fifty yuan，ThirtyFiveDollars")
+    assert result.rows[0]["narration"] == "Paid exactly fifty yuan"
 
 
 def test_normalize_hidden_text_before_replacing_aliases_and_short_encoded_amounts(ledger):

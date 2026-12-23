@@ -5,7 +5,7 @@ import secrets
 from calendar import monthrange
 from dataclasses import dataclass
 from datetime import date
-from decimal import Decimal
+from decimal import Decimal, localcontext
 from typing import Literal
 
 from beancount.core import data
@@ -72,6 +72,21 @@ def period_label(day, grain):
     return str(period_start(day, grain))
 
 
+def work_precision(entries: list[Entry]) -> int:
+    """Fit aligned sums and cross-products without context rounding.
+
+    Include every digit down to the smallest input unit, carry digits for
+    summing all postings, and space for factors in variance/rate comparisons.
+    Only final local display numbers may be rounded to cents.
+    """
+    left = right = 0
+    for e in entries:
+        left = max(left, e.number.adjusted() + 1)
+        right = max(right, -e.number.as_tuple().exponent)
+    width = left + right + len(str(len(entries)))
+    return max(60, 2 * width + 16)
+
+
 def aggregate(entries: list[Entry], spec: Query, start: date, end: date):
     if not entries:
         return []
@@ -112,6 +127,7 @@ class Book:
             for p in tx.postings
             if p.units.currency == scope.currency and account_kind(p.account)
         ]
+        self.precision = work_precision(self.entries)
         self.accounts = sorted({e.account for e in self.entries})
 
     def matching(self, spec: Query):
@@ -139,7 +155,8 @@ class Book:
 
     def query(self, spec: Query):
         start, end, entries = self.matching(spec)
-        rows = aggregate(entries, spec, start, end)
+        with localcontext(prec=self.precision):
+            rows = aggregate(entries, spec, start, end)
         return Dataset(
             secrets.token_hex(4),
             self.revision,

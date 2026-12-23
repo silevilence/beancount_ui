@@ -16,6 +16,16 @@ from .queries import TIME, Book, Dataset, Entry, Query
 NAME = re.compile(r"[a-zA-Z\u3400-\u9fff :_-]{1,64}")
 DIGIT = r"[\d零〇一二三四五六七八九十百千万亿两壹贰叁肆伍陆柒捌玖拾佰仟萬億兩貳參陸幺廿卅]"
 NUMBER = re.compile(DIGIT + "+")
+WORD_NUMBER = (
+    r"zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|"
+    r"fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|"
+    r"sixty|seventy|eighty|ninety|hundred|thousand|million|billion|trillion"
+)
+SPELLED = re.compile(
+    rf"(?<![a-z])(?:{WORD_NUMBER})(?![a-z])|"
+    rf"(?:{WORD_NUMBER})(?:[a-z]*?)(?:dollars?|cents?|yuan|euros?|pounds?|usd|cny|rmb|元|块)",
+    re.I,
+)
 COUNT = re.compile(
     r"(?:个(?:最|具体|可|好|建议|办法|方法|方案|步骤|做法|例子|问题)|句|条|点建议|项建议)"
 )
@@ -151,7 +161,7 @@ class Visibility:
         if not self.scope.protect:
             return text if hidden else original
         text = text.replace("六个完整自然月", "完整半年").replace("六个月", "半年")
-        text = mask_encoded_text(text)
+        text = SPELLED.sub("〔已隐藏〕", mask_encoded_text(text))
         pieces = []
         cursor = 0
         for match in MONTH.finditer(text):
@@ -208,12 +218,19 @@ class Visibility:
                 and (
                     not NAME.fullmatch(value)
                     or NUMBER.search(value)
+                    or SPELLED.search(value)
                     or mask_encoded_text(value) != value
                 )
             )
             or (field, alias) in self.originals
         ):
-            alias = opaque({"account": "科目_", "merchant": "商家_", "narration": "摘要_"}[field])
+            prefix = {"account": "科目_", "merchant": "商家_", "narration": "摘要_"}[field]
+            for _ in range(4):
+                alias = opaque(prefix)
+                if (field, alias) not in self.originals:
+                    break
+            else:
+                raise ValueError("未能分配唯一名称")
         self.names[field, value] = alias
         self.originals[field, alias] = value
         return alias
@@ -233,7 +250,12 @@ class Visibility:
             return value
         key = dataset, index, field
         if key not in self.tokens:
-            token = "{{" + opaque("p_" if unit == "%" else "m_") + "}}"
+            for _ in range(4):
+                token = "{{" + opaque("p_" if unit == "%" else "m_") + "}}"
+                if token not in self.values:
+                    break
+            else:
+                raise ValueError("未能分配唯一数值引用")
             self.tokens[key] = token
             self.values[token] = Reference(dataset, field, value, unit)
         return self.tokens[key]

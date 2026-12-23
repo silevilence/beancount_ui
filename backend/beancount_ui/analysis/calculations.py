@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 from dataclasses import field as list_field
 from decimal import ROUND_HALF_UP, Decimal, localcontext
+from fractions import Fraction
 from statistics import median, pstdev
 from typing import Literal
 
@@ -133,7 +134,7 @@ def category_history(book: Book, result: Dataset, finding: Finding):
         if not a and not b:
             continue
         if b > a > 0:
-            growth_rates[name] = (b - a) / a
+            growth_rates[name] = Fraction(b - a) / Fraction(a)
         finding.rows.append(
             {
                 "label": name,
@@ -170,8 +171,7 @@ def calculate(book: Book, source: Dataset, request: Calculation) -> Finding:
     if not source.rows:
         result.observation = "没有匹配的收支"
         return result
-    with localcontext() as ctx:
-        ctx.prec = 60
+    with localcontext(prec=book.precision):
         if op in {"contribution", "recurring"}:
             category_history(book, source, result)
             return result
@@ -265,7 +265,9 @@ def calculate(book: Book, source: Dataset, request: Calculation) -> Finding:
             if len(values) < 3 or not total:
                 result.observation = "样本不足或均值为零"
                 return result
-            result.observation = (
-                "波动较大" if pstdev(values) * 2 > abs(total / len(values)) else "波动较小"
-            )
+            # 2 * population standard deviation > |mean|, without a
+            # rounded square root or a rounded division near the boundary.
+            square = total * total
+            variance = len(values) * sum(v * v for v in values) - square
+            result.observation = "波动较大" if 4 * variance > square else "波动较小"
     return result

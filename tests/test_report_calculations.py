@@ -90,6 +90,21 @@ def test_yoy_missing_months_zero_base_and_refunds(ledger):
     assert check(book, "median").value == "0"
 
 
+@pytest.mark.parametrize(
+    ("base", "extra"), [("4" + "0" * 26, "0.1"), ("2" + "0" * 27, "0.5")]
+)
+def test_scaled_books_keep_subunit_differences_visible_as_direction(ledger, base, extra):
+    path = ledger.settings.ledger_dir / "txs/2026/08.bean"
+    with path.open("a", encoding="utf-8") as out:
+        for day, amount in [("06-01", base), ("07-01", base), ("07-02", extra)]:
+            out.write(f'\n2026-{day} * "A"\n  Expenses:Food {amount} CNY\n  Assets:Cash\n')
+    book = Book(ledger, Scope(start="2026-06-01", end="2026-07-31", currency="CNY"))
+    assert check(book, "trend").observation == "持续上升"
+    assert check(book, "difference").value == extra
+    assert check(book, "concentration").observation == "最高项占比过半"
+    assert check(book, "max").labels == ["2026-07"]
+
+
 def test_related_filters_cannot_probe_overlapping_small_groups(book):
     from beancount_ui.analysis.privacy import QueryBudget
 
