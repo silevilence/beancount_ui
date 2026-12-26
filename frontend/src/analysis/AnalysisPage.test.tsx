@@ -1059,3 +1059,21 @@ it("仅本地匹配即使关闭预览也要先确认完整条件", async () => {
     ).confirm,
   ).toBe(true);
 });
+
+it("撤销本地条件不把原草稿带到汇总模式", async () => {
+  mount(() => ok({ ...preview, confirmation: true }));
+  await screen.findByRole("switch", { name: "金额保护" });
+  click("深度分析");
+  click("文字筛选与备注");
+  fireEvent.change(inDialog().getByLabelText("备注权限"), {
+    target: { value: "local" },
+  });
+  fireEvent.change(inDialog().getByLabelText("关键词 1.1"), {
+    target: { value: "牛奶" },
+  });
+  click("应用设置");
+  const dialog = await ask("牛奶支出");
+  fireEvent.click(dialog.getByRole("button", { name: "关闭" }));
+  click("汇总分析");
+  expect(field()).toHaveValue("");
+});

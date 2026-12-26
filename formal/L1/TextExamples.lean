@@ -46,6 +46,9 @@ def terms : Conditions :=
    [⟨.posting_memo, .contains, "500ml"⟩, ⟨.narration, .contains, "88VIP"⟩],
    [⟨.transaction_memo, .excludes, "取消"⟩]]
 
+#guard sameFilter ⟨none, none, none, terms, none⟩
+  ⟨none, none, none, (terms ++ terms).reverse.map (fun c => c.reverse ++ c), none⟩
+
 def orders : Ledger :=
   sample.map fun p => {p with key := {p.key with
     transactionMemo := "采购"

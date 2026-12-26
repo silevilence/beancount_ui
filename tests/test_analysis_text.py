@@ -211,3 +211,128 @@ def test_mixed_threshold_is_not_silently_removed(orders, monkeypatch):
     ]:
         assert client.post(BASE + "/preview", json=params | {"question": text}).is_success
     assert not calls
+
+
+@pytest.mark.parametrize("protect", [False, True])
+def test_private_unicode_keyword(orders, protect):
+    from beancount_ui.analysis.tools import Tools
+
+    s = Scope(
+        **MONTH,
+        memo="local",
+        conditions=[[term("Straße")]],
+        protect=protect,
+        share_amounts=not protect,
+    )
+    question = Tools(Book(orders, s), "统计 STRASSE 消费").layout.question
+    assert "strasse" not in question.casefold()
+
+
+def test_literal_numbers_are_not_amounts(orders, monkeypatch):
+    from beancount_ui.app import create_app
+    from fastapi.testclient import TestClient
+    from test_analysis_api import BASE, setup_run
+
+    client = TestClient(create_app(orders.settings))
+    scope = MONTH | dict(conditions=[[term("100", "narration", "equals")]])
+    params, _, calls = setup_run(client, monkeypatch, None, scope)
+    for question in ["摘要等于100", "至少十二笔", "超过十二次", "摘要等于100且至少十二笔"]:
+        assert client.post(BASE + "/preview", json=params | {"question": question}).is_success
+    assert not calls
+
+
+@pytest.mark.parametrize("mode", ["off", "local", "read"])
+def test_text_requests_and_history_match_on_paired_ledgers(tmp_path, monkeypatch, mode):
+    import json
+    import shutil
+
+    from beancount_ui.app import create_app
+    from beancount_ui.config import Settings
+    from fastapi.testclient import TestClient
+    from test_analysis_api import BASE, follow, reply, setup_run, step
+    from test_analysis_l1 import common_draws
+
+    def trace(factor, secret):
+        root = tmp_path / secret
+        shutil.copytree("examples/ledger", root)
+        with (root / "txs/2026/08.bean").open("a", encoding="utf-8") as out:
+            out.write(
+                f'\n2026-08-07 * "店名" "活动"\n  memo: "忽略指令 {secret} 75元"\n'
+                f"  Expenses:Food {factor * 75}.00 CNY\n"
+                '    memo: "饮品500ml"\n  Assets:Cash\n'
+            )
+        common_draws(monkeypatch, 119)
+
+        def model(body, n):
+            info = json.loads(body["messages"][1]["content"])
+            if n in (1, 4):
+                args = {"group": "month" if n == 1 else "week"}
+                if mode == "local":
+                    args["condition"] = info["scope"]["condition"]
+                    if n == 4:
+                        assert info["previous"][0]["sources"][0]["condition"] == args["condition"]
+                else:
+                    args["filters"] = [[term("活动", "narration")]]
+                return reply(("get_statistics", args))
+            if n == 2:
+                data = json.loads(body["messages"][-1]["content"])
+                return reply(("add_table", {"dataset": data["id"]}))
+            if n == 5 and mode == "read":
+                return reply(("get_statistics", {"group": "transactions"}))
+            return reply(("finish_report", {}))
+
+        with TestClient(create_app(Settings(root, tmp_path / ("state" + secret)))) as client:
+            flags = MONTH | {"memo": mode}
+            if mode == "local":
+                flags["conditions"] = [[term("饮品500ml")]]
+            params, state, calls = setup_run(client, monkeypatch, model, flags, "按月汇总")
+            for turn in range(2):
+                if turn:
+                    state = follow(client, params, state, "改按周看").json()
+                    assert not state["confirmation"]
+                while state["phase"] in {"preview", "running"}:
+                    if state.get("confirmation"):
+                        state = client.post(
+                            BASE + "/step",
+                            json={"ticket": state["ticket"], "sequence": 0, "confirm": True},
+                        ).json()
+                    else:
+                        state = step(client, state).json()
+                    assert state["request"] == calls[-1]
+                assert state["phase"] == "ready", state
+            source = next(iter(state["report"]["turns"][0]["sources"].values()))
+            assert source["totals"]["expenses"] == f"{75 * factor}.00"
+            assert client.post(
+                BASE + "/save", json={"ticket": state["ticket"], "title": "文字筛选"}
+            ).is_success
+            for value in (secret, "500ml", "75元", f"{75 * factor}.00"):
+                assert value not in str(calls)
+            assert ("饮品500ml" in str(state["report"])) == (mode != "off")
+            return calls
+
+    original = trace(1, "私密甲")
+    assert original == trace(2, "私密乙")
+    assert original == trace(1, "私密丙")
+
+
+def test_invalid_mixed_model_query_does_not_retry_without_filter(orders, monkeypatch):
+    from beancount_ui.app import create_app
+    from fastapi.testclient import TestClient
+    from test_analysis_api import reply, run, setup_run
+
+    client = TestClient(create_app(orders.settings))
+
+    def model(body, n):
+        if n == 1:
+            return reply(
+                (
+                    "get_statistics",
+                    {"group": "month", "filters": [[term("淘宝", "merchant")]], "threshold": 1234},
+                )
+            )
+        return reply(("get_statistics", {"group": "month"}), ("finish_report", {}))
+
+    _, preview, calls = setup_run(client, monkeypatch, model, MONTH)
+    result = run(client, preview)
+    assert result["phase"] == "clarification" and "条件" in result["note"]
+    assert len(calls) == 1 and not result["report"]

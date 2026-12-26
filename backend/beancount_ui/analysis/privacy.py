@@ -10,6 +10,8 @@ from dataclasses import dataclass
 from decimal import Decimal
 from threading import Lock
 
+import regex
+
 from .conditions import FIELDS, Filters
 from .queries import TIME, Book, Dataset, Entry, Query
 
@@ -170,7 +172,11 @@ class Visibility:
         hidden = False
         for name in sorted(self.hidden, key=len, reverse=True):
             if name.casefold() in text.casefold():
-                text = re.sub(re.escape(name), "〔已隐藏〕", text, flags=re.I)
+                text = regex.sub(
+                    regex.escape(name), "〔已隐藏〕", text, flags=regex.I | regex.FULLCASE
+                )
+                if name.casefold() in text.casefold():
+                    return "〔已隐藏〕"
                 hidden = True
         if not self.scope.protect:
             return text if hidden else original

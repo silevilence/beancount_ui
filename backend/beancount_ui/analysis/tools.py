@@ -93,6 +93,7 @@ def tool(name, description, params=Empty):
 
 
 FILTERS = TypeAdapter(Filters)
+LOCKED_OUT = {"list_accounts", "simulate_budget", "exclude_expense", "query_bql"}
 
 
 def definitions(book: Book):
@@ -184,11 +185,7 @@ def definitions(book: Book):
         tool("finish_report", "仅在生成报告或追加图表时调用，结束本轮"),
     ]
     if book.scope.conditions:
-        result = [
-            t
-            for t in result
-            if t["function"]["name"] not in {"list_accounts", "simulate_budget", "exclude_expense"}
-        ]
+        result = [t for t in result if t["function"]["name"] not in LOCKED_OUT]
     if book.scope.allow_bql:
         result.append(
             tool(
@@ -303,12 +300,7 @@ class Tools:
         }
 
     def dispatch(self, name: str, args: dict):
-        if self.condition and name in {
-            "list_accounts",
-            "simulate_budget",
-            "exclude_expense",
-            "query_bql",
-        }:
+        if self.condition and name in LOCKED_OUT:
             raise ValueError("本地条件只允许汇总")
         if name in {"add_metric", "add_chart", "add_table", "add_section"}:
             return Outcome(self.layout.add(name, args))

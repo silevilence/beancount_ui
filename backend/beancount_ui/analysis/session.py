@@ -24,10 +24,21 @@ from .tools import LABELS, Empty, Tools, definitions, encode
 PRICE = r"[0-9一二三四五六七八九十百千万两零]+(?:[.,]\d+)*"
 MONEY_GATE = re.compile(
     rf"(?:超过|大于|小于|低于|高于|等于|至少|至多|[<>≤≥=])\s*[¥￥]?\s*"
-    rf"(?P<value>{PRICE})(?![0-9年月日笔次个件%a-zA-Z])"
+    rf"(?P<value>{PRICE})(?![0-9一二三四五六七八九十百千万两零年月日笔次个件%a-zA-Z])"
     rf"|{PRICE}\s*(?:到|至|[-~])\s*{PRICE}\s*[元块]"
     rf"|{PRICE}\s*[元块]\s*(?:以上|以下|以内|之外|起)",
 )
+
+
+def has_amount_gate(question: str) -> bool:
+    # Explicit literal fields have their own typed operators. Their words can be numeric.
+    text = re.sub(
+        r"(?:商家|商户|摘要|备注)\s*(?:等于|=)\s*[0-9一二三四五六七八九十百千万两零]+",
+        "",
+        normalized(question),
+    )
+    return any(m["value"] is None or m["value"].strip("0零.,") for m in MONEY_GATE.finditer(text))
+
 
 CALL_LIMIT = 48
 FAILURE_LIMIT = 3
@@ -275,10 +286,7 @@ class Session:
         if (
             self.request.scope.deep
             and self.request.scope.protect
-            and any(
-                m["value"] is None or m["value"].strip("0零.,")
-                for m in MONEY_GATE.finditer(normalized(self.request.question))
-            )
+            and has_amount_gate(self.request.question)
         ):
             raise LedgerError("金额保护下不能按固定金额门槛筛选。请改问全部匹配支出或比较两个月。")
         config = self.check(service)
@@ -406,10 +414,14 @@ class Session:
             started = monotonic()
             name = call.function.name
             label = LABELS.get(name, "未知工具")
+            text_query = False
             try:
                 args = json.loads(call.function.arguments, object_pairs_hook=unique_fields)
                 if not isinstance(args, dict) or name not in allowed:
                     raise ValueError("无效工具请求")
+                text_query = name == "get_statistics" and bool(
+                    self.tools.condition or "filters" in args or "condition" in args
+                )
                 outcome = self.tools.dispatch(name, args)
                 # Some providers attach the final reply to the terminal call.
                 # Never replace an explicit layout with accompanying text.
@@ -430,6 +442,14 @@ class Session:
                 if name == "finish_answer":
                     step["reason"] = exc.reason if isinstance(exc, AnswerIssue) else "回答格式有误"
                 self.steps.append(step)
+                if text_query:
+                    # Retrying just the supported terms would silently broaden the result.
+                    self.phase = "clarification"
+                    self.note = (
+                        "未能按全部文字条件查询。请核对字段和权限，或在「文字筛选与备注」"
+                        "中确认本地条件。不能按固定金额门槛筛选。"
+                    )
+                    return
                 if name == "finish_answer" and self.recover_answer(exc):
                     return
                 self.messages.append(

@@ -15,12 +15,23 @@ inductive Insight where
   | exclude_expense (month : Option Nat) (receipt : Option Nat)
   deriving Repr, DecidableEq
 
+-- Normalized words are supplied by the application. Reordering or
+-- duplicating terms/clauses must not consume an additional drill-down.
+def sameClause (a b : List Term) : Bool :=
+  a.all b.contains && b.all a.contains
+
+def sameFilter (a b : FilterKey) : Bool :=
+  a.account == b.account && a.merchant == b.merchant && a.month == b.month &&
+  a.condition == b.condition &&
+  (a.filters.all fun c => b.filters.any (sameClause c)) &&
+  (b.filters.all fun c => a.filters.any (sameClause c))
+
 def allowFilter (book : Ledger) (q : Query) (b : Budget) : Option Budget := Id.run do
   let a := if q.account == some "Expenses" || q.account == some "Income" then none else q.account
   let key : FilterKey := ⟨a, q.merchant, q.month, q.filters, q.condition⟩
   let dims := [a.isSome, q.merchant.isSome, q.month.isSome,
                !q.filters.isEmpty || q.condition.isSome]
-  if key == ⟨none, none, none, [], none⟩ || b.filters.contains key then return some b
+  if key == ⟨none, none, none, [], none⟩ || b.filters.any (sameFilter key) then return some b
   if b.filters.length >= 8 || dims.count true >= 3 then return none
   let ids := (book.zipIdx.filter fun p => matchesQuery q p.1).map Prod.snd
   if ids.length < 3 && ids.any b.small.contains then return none

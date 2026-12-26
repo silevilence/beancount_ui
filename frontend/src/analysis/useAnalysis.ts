@@ -99,7 +99,13 @@ export function useAnalysis(onDone: (direct: boolean) => void) {
     setActivity([]);
     setPreview(undefined);
     setScope(next || (options && defaultScope(options)));
-    if (!next) setQuestion("");
+    // Never carry private words into a scope that no longer masks them.
+    if (
+      !next ||
+      (scope?.conditions &&
+        JSON.stringify(scope.conditions) !== JSON.stringify(next.conditions))
+    )
+      setQuestion("");
   }
   async function load() {
     const task = new AbortController();

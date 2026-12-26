@@ -29,6 +29,13 @@ Python 文件均位于 [backend/beancount_ui/analysis](../backend/beancount_ui/a
 直接回答还会用到 Python 返回的合计、前五项金额和占比、增长明细代号。Lean 的 `Finding.slot` 只表示主结果。额外字段、正文替换和追问时的代号复用由 [Python 成对账本测试](../tests/test_analysis_l1.py) 核对，未对这些字段的序列化做程序级证明。
 
 
+## 文字条件
+
+- [查询](L1/Query.lean)用外层全满足、内层任一满足表示有限的文字组合。交易和分录备注分别取值。模型提交的条件只能匹配公开原文，已遮蔽字段即使取反也不能命中。应用先做大小写折叠、空白处理和标签遮蔽，Lean 使用处理后的文字和遮蔽标记。
+- 本地确认分两步。先用用户确认的原始文字执行 `confirmSelection`，再用会话代号引用整组命中集合。私有文字不作为协议输入，模型只能使用批准的汇总分组。`confirm_scale` 和 `text_selected_scale` 在原始刻度核对选择结果，`confirmed_trace_scale` 通过 `trace_scale` 核对多轮。工具请求、拒绝、细分预算、条件换序和重复条件经过会话与算例检查。每轮上限与程序一致，为 48 次调用。
+- [文字反例](L1/TextExamples.lean)对假设新增的可见判断给出具体见证。[排除清单](exclusions.md)记录前提、反例或备注、替代操作。CI 比对登记项目及具名结论，逐项运行拒绝或遮蔽测试。新增操作需同步维护清单及权限组合，人工复核语义是否相符。
+- Python 另查实际请求的字段、别名、条件代号、追问和本地保存。跨语言样例对同一组「且」「或」「排除」条件核对命中的各条分录月份。实际模型的语言理解、文字与价格的外部关联和任意程序代码均不在此证明内。
+
 ## 消费分析和模拟
 
 四个接口由 `Insights.lean` 的 `insight_scale` 全称量化。它证明工具结果和查询限制状态（包括重叠小样本拒绝）一起保持一致。`selected_scale`、`expense_scale` 和 `mean_direction_scale` 还单独核对未约去单位时的筛选、求和与笔均方向。对应的程序入口在 `insights.py`，接口算例在 [test_analysis_insights.py](../tests/test_analysis_insights.py)。
@@ -61,7 +68,7 @@ uv run --locked pytest -q -s formal/test_l1.py tests/test_analysis_l1.py
 uv run --locked pytest -q tests/test_analysis_l1.py -k "generated_pairs and 301"
 ```
 
-- [formal/test_l1.py](test_l1.py) 构建 Lean，核对 17 个定理的公理依赖，检查缺项、额外公理和占位证明。[Parity.lean](Parity.lean) 和 Python 从相同的五个月样例计算月份、极值、交易归属、19 种操作各三列的判断及四种新工具的结果。比较的是可见标签、说明和代号类型。
+- [formal/test_l1.py](test_l1.py) 构建 Lean，核对 28 个具名结论的公理依赖，检查缺项、额外公理和占位证明。[Parity.lean](Parity.lean) 和 Python 从相同的五个月样例计算月份、极值、交易归属、19 种操作各三列的判断及四种新工具的结果。比较的是可见标签、说明和代号类型。
 - [test_analysis_l1.py](../tests/test_analysis_l1.py) 比较受保护的工具名、参数名、权限、分组、计算和模拟选项与 Lean 枚举。新增工具要登记请求、可观察判断和对应算例。三个会话入口分别是 `get_ledger_info`、`list_accounts` 和 `get_statistics`，计算入口是 `calculate` 和上表四个工具。报告组件 `add_table`、`add_metric`、`add_chart`、`add_section` 以及 `finish_answer`、`finish_report` 和 `clarify` 由 `step_safe` 覆盖。保护开启时不提供 `query_bql`。
 - 成对账本用固定种子和倍数生成。测试编号保留种子、倍数和权限，如 `301-100-deep`。复现失败时按第二条命令替换种子，将触发数据和操作顺序保留为回归用例。两次运行在随机源配对，逐字比较实际请求，连同引用复用、图表降级、拒绝、重试和历史一起检查。检查器自测会注入明文、绝对门槛、错误差异、错误复用及未登记工具。
 
