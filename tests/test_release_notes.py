@@ -66,3 +66,22 @@ def test_amount_protection_notice_stays_with_the_analysis_release():
         assert phrase in notes
     assert "## V0.10.0" not in notes
     assert "随机代号" not in release_notes(content, "V0.10.0")
+
+
+def test_text_analysis_release_explains_access_and_limits():
+    content = Path("changelog.md").read_text("utf-8")
+    notes = release_notes(content, "V1.0.1")
+    assert "## V1.0.0" not in notes
+    for phrase in (
+        "交易备注",
+        "分录备注",
+        "备注默认禁止访问",
+        "仅本地匹配",
+        "允许读取",
+        "同期对照",
+        "金额保护默认开启",
+        "随机代号",
+        "公开价格",
+        "不保证自由文字保密",
+    ):
+        assert phrase in notes
