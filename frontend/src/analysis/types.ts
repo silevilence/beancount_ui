@@ -10,7 +10,14 @@ export interface Options {
   revision: string;
   stale: boolean;
 }
+export interface Term {
+  field: "merchant" | "narration" | "transaction_memo" | "posting_memo";
+  op: "equals" | "contains" | "excludes";
+  word: string;
+}
 export interface Scope {
+  memo?: "off" | "local" | "read";
+  conditions?: Term[][];
   mode: "summary" | "deep";
   start: string;
   end: string;
@@ -53,6 +60,8 @@ export interface Payload {
   tools: unknown[];
 }
 export interface Preview {
+  confirmation?: boolean;
+  condition_label?: string;
   question: string;
   time_limit: number;
   ticket: string;
@@ -81,7 +90,14 @@ export interface ReportTurn {
   elapsed_ms?: number;
   answer?: string;
   local_only?: boolean;
-  facts?: Array<Finding & { month: string; account: string; merchant: string }>;
+  facts?: Array<
+    Finding & {
+      month: string;
+      account: string;
+      merchant: string;
+      condition?: string;
+    }
+  >;
   blocks: Block[];
   sources: Record<string, Source>;
   question: string;
@@ -134,9 +150,17 @@ export interface Row extends Values {
   account?: string;
   merchant?: string;
   narration?: string;
+  posting_memo?: string;
+  transaction_memo?: string;
 }
 export interface Source {
-  spec: { group: Group; account: string; merchant: string; month: string };
+  spec: {
+    group: Group;
+    account: string;
+    merchant: string;
+    condition?: string;
+    month: string;
+  };
   rows: Row[];
   totals: Values | null;
   query: string;

@@ -5,6 +5,8 @@ from typing import Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
 
+from .conditions import Filters
+
 
 class Scope(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
@@ -19,10 +21,18 @@ class Scope(BaseModel):
     hide_note: StrictBool = False
     memo: Literal["off", "local", "read"] = "off"
 
+    conditions: Filters | None = None
+
     @model_validator(mode="after")
     def validate_consent(self) -> Self:
         if self.memo != "off" and not self.deep:
             raise ValueError("备注需要深度分析")
+        if self.memo == "local" and not self.conditions:
+            raise ValueError("仅本地匹配需要指定文字条件")
+        if self.conditions and any(
+            t.field not in self.text_fields() for c in self.conditions for t in c
+        ):
+            raise ValueError("不允许使用此文字条件")
         if self.start > self.end:
             raise ValueError("开始日期不能晚于结束日期")
         if self.protect == self.share_amounts:
@@ -35,7 +45,13 @@ class Scope(BaseModel):
 
     @property
     def allow_bql(self) -> bool:
-        return self.deep and self.share_amounts and not self.hide_merchant and not self.hide_note
+        return (
+            not self.conditions
+            and self.deep
+            and self.share_amounts
+            and not self.hide_merchant
+            and not self.hide_note
+        )
 
     def text_fields(self):
         if not self.deep:
@@ -52,7 +68,7 @@ class Scope(BaseModel):
     def permits(self, group: str) -> bool:
         if group in {"month", "week", "day", "account"}:
             return True
-        if not self.deep:
+        if not self.deep or self.conditions:
             return False
         return group in {"merchant", "transactions"} or (
             group == "narration" and not self.hide_note

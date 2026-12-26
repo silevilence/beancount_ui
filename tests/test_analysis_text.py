@@ -108,3 +108,57 @@ def test_permissions_and_missing_text(orders):
     assert not no_memo.query(
         Query(group="month", filters=[[term("x", "transaction_memo", "excludes")]])
     ).rows
+
+
+def test_confirmed_filter(orders, monkeypatch):
+    import json
+
+    from beancount_ui.app import create_app
+    from fastapi.testclient import TestClient
+    from test_analysis_api import BASE, reply, setup_run, step
+
+    client = TestClient(create_app(orders.settings))
+    scope = MONTH | dict(memo="local", conditions=DAIRY, protect=False, share_amounts=True)
+
+    def model(body, n):
+        info = json.loads(body["messages"][1]["content"])["scope"]
+        if n == 1:
+            return reply(("get_statistics", {"group": "month", "condition": info["condition"]}))
+        return reply(("finish_report", {}))
+
+    _, preview, calls = setup_run(client, monkeypatch, model, scope, "牛奶和酸奶支出")
+    assert preview["confirmation"]
+    assert step(client, preview).status_code == 409 and not calls
+    first = client.post(
+        BASE + "/step", json={"ticket": preview["ticket"], "sequence": 0, "confirm": True}
+    ).json()
+    result = step(client, first).json()
+    assert result["phase"] == "ready"
+    source = next(iter(result["report"]["turns"][0]["sources"].values()))
+    assert source["totals"]["expenses"] == "18.00"
+    assert "牛奶" in source["spec"]["condition"]
+    for secret in ("牛奶", "酸奶", "家庭采购", "抽纸", "淘宝"):
+        assert secret not in str(calls)
+
+
+def test_local_scope_cannot_be_rewritten(orders):
+    from beancount_ui.analysis.tools import Tools, definitions
+
+    book = Book(
+        orders, Scope(**MONTH, conditions=DAIRY, memo="local", protect=False, share_amounts=True)
+    )
+    tools = Tools(book)
+    other = Tools(book)
+    token = tools.info()["condition"]
+    assert "query_bql" not in str(definitions(book))
+    for args in [
+        {"group": "month"},
+        {"group": "day", "condition": other.info()["condition"]},
+        {"group": "transactions", "condition": token},
+        {"group": "month", "condition": token, "month": "2026-08"},
+        {"group": "account", "condition": token, "filters": [[term("纸")]]},
+        {"group": "transaction_memo", "condition": token},
+    ]:
+        with pytest.raises(ValueError):
+            tools.dispatch("get_statistics", args)
+    assert tools.dispatch("get_statistics", {"group": "week", "condition": token}).data["rows"]

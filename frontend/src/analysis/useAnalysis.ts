@@ -179,7 +179,7 @@ export function useAnalysis(onDone: (direct: boolean) => void) {
         setBusy(null);
       }
     }
-    if (sendNow) await execute(prepared);
+    if (sendNow && !prepared.confirmation) await execute(prepared);
   }
 
   function prepare() {
@@ -238,7 +238,13 @@ export function useAnalysis(onDone: (direct: boolean) => void) {
       while (!task.signal.aborted) {
         const next = await send<Result>(
           "/step",
-          { ticket: preview.ticket, sequence },
+          {
+            ticket: preview.ticket,
+            sequence,
+            ...(sequence === 0 && preview.confirmation
+              ? { confirm: true }
+              : {}),
+          },
           task.signal,
         );
         if (task.signal.aborted) return;

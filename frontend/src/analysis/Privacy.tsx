@@ -1,3 +1,8 @@
+import {
+  TextConditions,
+  invalidConditions,
+  permissions,
+} from "./TextConditions";
 import { useState } from "react";
 import { Notice, Segmented } from "../ui";
 import { Dialog, Icon } from "./shared";
@@ -110,7 +115,11 @@ export function PrivacyControls({
         value={scope.mode}
         onChange={(v) => {
           if (v !== scope.mode)
-            change({ mode: v === "deep" ? "deep" : "summary" });
+            change(
+              v === "deep"
+                ? { mode: "deep" }
+                : { mode: "summary", memo: undefined, conditions: undefined },
+            );
         }}
       />
       {!compact && (
@@ -169,6 +178,7 @@ export function SettingsDialog({
           <button
             disabled={
               invalid ||
+              invalidConditions(draft) ||
               !draft.currency ||
               (!draft.protect && !draft.share_amounts)
             }
@@ -220,6 +230,7 @@ export function SettingsDialog({
       </button>
       <h3>模型可用数据</h3>
       <PrivacyControls scope={draft} change={change} />
+      {deep && <TextConditions scope={draft} change={change} />}
       {!draft.protect && (
         <label className="ar-risk">
           <input
@@ -287,6 +298,21 @@ export function PreviewDialog({
         {modeName(scope)} · {guardName(scope)}
       </h3>
       <p>{interval(scope)}</p>
+      {scope.mode === "deep" && (
+        <p>
+          备注权限 · {permissions[scope.memo || "off"]}
+          {scope.memo === "read" && !scope.conditions && " · 可能外发备注原文"}
+        </p>
+      )}
+      {preview.condition_label && (
+        <>
+          <h3>仅在本地执行的条件</h3>
+          <pre>{preview.condition_label}</pre>
+          <p>
+            确认后，模型只能按日、周、月或科目汇总匹配结果。条件用代号替代，统计仍可能透露购买习惯。
+          </p>
+        </>
+      )}
       {preview.stale && (
         <Notice tone="warn">账本校验失败，将使用上一次有效快照。</Notice>
       )}
@@ -305,7 +331,7 @@ export function PreviewDialog({
         <b>
           餐饮　{scope.protect ? "{{m_abcdefgh}}" : "25.50"} {scope.currency}
         </b>
-        {scope.mode === "deep" && (
+        {scope.mode === "deep" && !scope.conditions && (
           <span>
             {scope.hide_merchant ? "商家代号" : "街角食堂"} ·{" "}
             {scope.hide_note ? "摘要隐藏" : "午饭"}
@@ -313,9 +339,11 @@ export function PreviewDialog({
         )}
       </div>
       <p>
-        {scope.mode === "deep"
-          ? "可查单笔记录，模型可能看出交易笔数。"
-          : "工具仅提供汇总，不发送商家、摘要或单笔明细。"}
+        {scope.conditions
+          ? "不提供单笔记录。"
+          : scope.mode === "deep"
+            ? "可查单笔记录，模型可能看出交易笔数。"
+            : "工具仅提供汇总，不发送商家、摘要或单笔明细。"}
         {scope.protect &&
           "模型能看到日期、科目、排名、变化方向和模拟所选的预算档位，有时能判断零值或结合外部信息推测金额。"}
       </p>

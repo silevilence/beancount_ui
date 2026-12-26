@@ -1012,3 +1012,50 @@ it("长流程先显示本轮结果摘要，按需展开每个实际步骤", asyn
   fireEvent.click(heading);
   expect(screen.getByText("核对第 1 项")).toBeVisible();
 });
+
+it("仅本地匹配即使关闭预览也要先确认完整条件", async () => {
+  const calls = mount((path, data) => {
+    if (path === "preview") {
+      expect(data.scope.conditions).toEqual([
+        [{ field: "posting_memo", op: "contains", word: "牛奶" }],
+      ]);
+      return ok({
+        ...preview,
+        confirmation: true,
+        condition_label: "（分录备注包含「牛奶」）",
+      });
+    }
+    return ok({
+      ...preview,
+      sequence: 1,
+      steps: [],
+      phase: "clarification",
+      note: "请补充月份",
+    });
+  });
+  await screen.findByRole("switch", { name: "金额保护" });
+  const pref = screen.getByRole("switch", { name: "发送前预览" });
+  if ((pref as HTMLInputElement).checked) fireEvent.click(pref);
+  click("深度分析");
+  click("文字筛选与备注");
+  fireEvent.change(inDialog().getByLabelText("备注权限"), {
+    target: { value: "local" },
+  });
+  expect(inDialog().getByRole("button", { name: "应用设置" })).toBeDisabled();
+  fireEvent.change(inDialog().getByLabelText("关键词 1.1"), {
+    target: { value: "牛奶" },
+  });
+  click("应用设置");
+  const dialog = await ask("按月汇总");
+  expect(dialog.getByText("（分录备注包含「牛奶」）")).toBeVisible();
+  expect(calls.mock.calls.some(([url]) => url.endsWith("/step"))).toBe(false);
+  click("确认发送");
+  await screen.findByText("请补充月份");
+  expect(
+    JSON.parse(
+      String(
+        calls.mock.calls.find(([url]) => url.endsWith("/step"))?.[1]?.body,
+      ),
+    ).confirm,
+  ).toBe(true);
+});

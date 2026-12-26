@@ -1,3 +1,4 @@
+import { permissions } from "./TextConditions";
 import { Fragment, useEffect, useRef, useState } from "react";
 import { Notice, Segmented } from "../ui";
 import { Icon } from "./shared";
@@ -126,6 +127,10 @@ export default function AnalysisPage({
   }
   function changePrivacy(patch: Partial<Scope>) {
     if (!scope || busy) return;
+    if (scope.conditions && (patch.hide_merchant || patch.hide_note)) {
+      edit();
+      return;
+    }
     const next = { ...(pendingScope || scope), ...patch, share_amounts: false };
     if (
       next.mode === scope.mode &&
@@ -186,7 +191,10 @@ export default function AnalysisPage({
             setArchive(undefined);
             setPendingScope(undefined);
             setMode("chat");
-            void state.restart(archive.report.turns[0].question);
+            if (archive.report.scope.conditions) {
+              start();
+              edit();
+            } else void state.restart(archive.report.turns[0].question);
           }}
         />
       ) : !options || !scope ? (
@@ -387,6 +395,22 @@ export default function AnalysisPage({
                         if (submit) void state.submit();
                       }}
                     >
+                      {scope.mode === "deep" && (
+                        <div className="ar-filter-summary">
+                          <button
+                            type="button"
+                            className="ar-quiet ar-link"
+                            onClick={edit}
+                            disabled={!!busy || !!pendingScope}
+                          >
+                            文字筛选与备注
+                          </button>
+                          <span>
+                            备注 · {permissions[scope.memo || "off"]}
+                            {scope.conditions && " · 已限定本地条件"}
+                          </span>
+                        </div>
+                      )}
                       <textarea
                         ref={input}
                         aria-label="分析问题"

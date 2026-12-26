@@ -12,6 +12,7 @@ from pydantic import Field
 from ..ai_query import ModelService, chat, chat_payload
 from ..ledger import LedgerError
 from .answers import AnswerIssue, reply_format
+from .conditions import describe
 from .privacy import opaque
 from .queries import Book
 from .scope import Scope
@@ -147,6 +148,7 @@ class Session:
         self.context = []
         self.pending = []
         self.questions = [request.question.strip()]
+        self.confirmation = bool(book.scope.conditions and not request.parent)
         self.prompt = {
             "scope": self.tools.info(),
             "question": self.tools.layout.question,
@@ -200,6 +202,7 @@ class Session:
             child.report = self.report
             child.context = self.context[-3:]
             child.tools.resume(self.tools, child.context)
+            child.prompt["scope"] = child.tools.info()
             if child.context:
                 child.prompt["previous"] = child.context
                 month = child.tools.view.unique_month(child.prompt["question"])
@@ -252,8 +255,16 @@ class Session:
     def preview(self, service):
         if not self.request.question.strip():
             raise ValueError("请填写分析问题")
+        if self.request.scope.protect and (
+            self.request.scope.conditions or self.request.scope.memo != "off"
+        ):
+            raise LedgerError("金额保护下的新条件暂未开放")
         config = self.check(service)
         return {
+            "confirmation": self.confirmation,
+            "condition_label": describe(self.request.scope.conditions)
+            if self.request.scope.conditions
+            else "",
             "ticket": self.ticket,
             "sequence": 0,
             "phase": "preview",
@@ -265,10 +276,12 @@ class Session:
             "limit": CALL_LIMIT,
         }
 
-    def advance(self, service: ModelService, sequence: int):
+    def advance(self, service: ModelService, sequence: int, confirm=False):
         with self.locked():
             if sequence != self.sequence or self.phase not in {"preview", "running"}:
                 raise LedgerError("步骤已执行，请勿重复提交")
+            if not self.sequence and self.confirmation and not confirm:
+                raise LedgerError("请先核对并确认本地条件")
             if self.started is None:
                 self.started = monotonic()
             config = self.check(service)

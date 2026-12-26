@@ -24,6 +24,7 @@ class Ticket(Empty):
 
 
 class Step(Ticket):
+    confirm: bool = Field(False, strict=True)
     sequence: int = Field(ge=0, strict=True)
 
 
@@ -108,7 +109,7 @@ def analysis_router(get_ledger):
     @router.post("/step")
     def step(request: Step):
         session = sessions.get(request.ticket)
-        return session.advance(ModelService(get_ledger()), request.sequence)
+        return session.advance(ModelService(get_ledger()), request.sequence, request.confirm)
 
     @router.post("/cancel")
     def cancel(request: Ticket):

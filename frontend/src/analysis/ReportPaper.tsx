@@ -40,7 +40,12 @@ const rules: Record<string, string> = {
   trend: "比较相邻时段，并用首末时段确定总体变化方向。",
 };
 function conditions(data: Source) {
-  return [data.spec.account, data.spec.merchant, data.spec.month]
+  return [
+    data.spec.account,
+    data.spec.merchant,
+    data.spec.month,
+    data.spec.condition,
+  ]
     .filter(Boolean)
     .join(" · ");
 }
@@ -81,11 +86,19 @@ function DataTable({
 }) {
   if (!rows.length) return <p>所选范围没有匹配的收支。</p>;
   const detail = group === "transactions";
+  const memo = detail && rows[0].posting_memo !== undefined;
   const note = detail && rows[0].narration !== undefined;
   return table(
     [
       detail ? "日期" : groups[group],
-      ...(detail ? ["科目", "商家", ...(note ? ["摘要"] : [])] : []),
+      ...(detail
+        ? [
+            "科目",
+            "商家",
+            ...(note ? ["摘要"] : []),
+            ...(memo ? ["交易备注", "分录备注"] : []),
+          ]
+        : []),
       "收入",
       "支出",
       "结余",
@@ -97,6 +110,7 @@ function DataTable({
             row.account,
             row.merchant || "未填写",
             ...(note ? [row.narration] : []),
+            ...(memo ? [row.transaction_memo, row.posting_memo] : []),
           ]
         : []),
       money(row.income),
@@ -197,6 +211,7 @@ export function DirectAnswer({ turn }: { turn: ReportTurn }) {
               fact.month,
               fact.account,
               fact.merchant,
+              fact.condition,
               description(fact),
             ]
               .filter(Boolean)

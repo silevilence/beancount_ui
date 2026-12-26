@@ -99,7 +99,13 @@ def source(view: Visibility, data: Dataset):
     more = False
     if scope.deep and spec.group != "transactions":
         _, _, entries = view.book.matching(spec)
-        details = [local_row(e.detail()) for e in entries[:100]]
+        for entry in entries[:100]:
+            detail = local_row(entry.detail())
+            if scope.memo != "off":
+                detail.update(
+                    transaction_memo=entry.transaction_memo, posting_memo=entry.posting_memo
+                )
+            details.append(detail)
         more = len(entries) > 100
     return {
         "spec": local_conditions(view, spec),

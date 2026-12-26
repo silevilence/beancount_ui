@@ -878,3 +878,48 @@
     min-height: 40px;
   }
 }
+
+.ar-conditions,
+.ar-clause {
+  display: grid;
+  gap: 10px;
+  font-size: 14px;
+}
+.ar-clause {
+  border: 1px solid var(--stroke);
+  border-radius: 12px;
+  padding: 10px;
+}
+.ar-conditions > label,
+.ar-clause > div {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.ar-conditions > label {
+  justify-content: space-between;
+}
+.ar-conditions button {
+  justify-self: start;
+}
+.ar-clause input {
+  min-width: 90px;
+  flex: 1;
+}
+.ar-clause select,
+.ar-clause input {
+  padding: 6px;
+  font-size: 13px;
+}
+.ar-filter-summary {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 12px;
+  margin: 0 0 6px;
+}
+.ar-filter-summary button {
+  font-size: inherit;
+}

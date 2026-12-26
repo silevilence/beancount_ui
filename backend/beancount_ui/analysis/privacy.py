@@ -142,7 +142,7 @@ class Visibility:
         self.originals: dict[tuple[str, str], str] = {}
         self.values: dict[str, Reference] = {}
         self.tokens: dict[tuple[str, int, str], str] = {}
-        self.hidden = set()
+        self.hidden = {normalized(t.word) for c in self.scope.conditions or () for t in c}
         for entry in book.entries:
             if self.scope.hide_merchant or not self.scope.deep:
                 self.hidden.add(normalized(entry.merchant))
@@ -335,7 +335,7 @@ class QueryBudget:
 
     def __init__(self):
         self.lock = Lock()
-        self.filters: set[tuple[str, str, str]] = set()
+        self.filters: set[tuple] = set()
         self.small_groups: set[Entry] = set()
 
     def admit(self, book: Book, spec: Query):
@@ -346,10 +346,11 @@ class QueryBudget:
 
     def _admit(self, book: Book, spec: Query):
         account = spec.account if spec.account not in {"Expenses", "Income"} else ""
-        key = account, spec.merchant, spec.month
+        criteria = frozenset(frozenset(t.key for t in c) for c in spec.filters or ())
+        key = account, spec.merchant, spec.month, criteria
         if not any(key) or key in self.filters:
             return
-        if len(self.filters) >= 8 or all(key):
+        if len(self.filters) >= 8 or sum(bool(value) for value in key) >= 3:
             raise ValueError("已达到本次分析的细分限制")
         _, _, items = book.matching(spec)
         if len(items) < 3:

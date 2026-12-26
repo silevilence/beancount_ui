@@ -167,6 +167,10 @@ class Book:
     def matching(self, spec: Query):
         if not self.scope.permits(spec.group) or (spec.merchant and not self.scope.deep):
             raise ValueError("请先授权相应的数据范围")
+        if self.scope.conditions and (
+            spec.filters != self.scope.conditions or spec.account or spec.month or spec.merchant
+        ):
+            raise ValueError("不允许改写已确认的条件")
         if spec.filters and any(
             t.field not in self.scope.text_fields() for c in spec.filters for t in c
         ):

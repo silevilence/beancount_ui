@@ -9,7 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from .answers import AnswerIssue, one_preset
 from .calculations import Calculation, calculate
 from .insights import REDUCTIONS, budget_excluded, exclude_expense, purchases, simulate_budget
-from .privacy import QueryBudget, Visibility, monthly_extremes
+from .privacy import QueryBudget, Visibility, monthly_extremes, opaque
 from .queries import GROUPS, Book, Query, StatsRequest
 from .report import Chart, Layout, Section, Table
 
@@ -102,6 +102,14 @@ def definitions(book: Book):
     fields["group"]["enum"] = [g for g in GROUPS if book.scope.permits(g)]
     if not book.scope.deep:
         del fields["merchant"]
+    if book.scope.conditions:
+        for field_name in ("merchant", "account", "month"):
+            fields.pop(field_name)
+        fields["condition"] = {"type": "string", "description": "原样使用 scope.condition"}
+        stats["function"]["parameters"]["required"].append("condition")
+        stats["function"]["description"] = (
+            "只按已授权的本地条件汇总。传入 scope.condition 与 group，禁止增加筛选。"
+        )
     exclude = tool(
         "exclude_expense",
         "假设排除指定月某一具体支出科目的全部净支出，用按该科目筛选的 dataset 和 month。"
@@ -161,6 +169,12 @@ def definitions(book: Book):
         ),
         tool("finish_report", "仅在生成报告或追加图表时调用，结束本轮"),
     ]
+    if book.scope.conditions:
+        result = [
+            t
+            for t in result
+            if t["function"]["name"] not in {"list_accounts", "simulate_budget", "exclude_expense"}
+        ]
     if book.scope.allow_bql:
         result.append(
             tool(
@@ -187,6 +201,7 @@ class Outcome:
 class Tools:
     def __init__(self, book: Book, question: str = ""):
         self.book = book
+        self.condition = opaque("filter_") if book.scope.conditions else ""
         self.focus_month = ""
         self.questions = [question]
         self.view = Visibility(book)
@@ -197,6 +212,7 @@ class Tools:
         # Keep references within the same authorization. A cancelled branch must
         # never clear the parent's aliases or reset the shared drill-down budget.
         self.budget = previous.budget
+        self.condition = previous.condition
         # Local exclusions last until explicitly revised. The model still receives
         # only the bounded, redacted context assembled for this follow-up.
         self.questions = previous.questions + self.questions
@@ -226,6 +242,8 @@ class Tools:
             spec = dataset.spec
             item = {"id": key, "group": spec.group, "month": spec.month}
             item.update(monthly_extremes(dataset))
+            if self.condition:
+                item["condition"] = self.condition
             if dataset.receipts:
                 # Reuse only the returned handles with their authorized metadata.
                 # Do not replay local details, amounts or snapshot row numbers.
@@ -261,13 +279,21 @@ class Tools:
             "today": str(self.book.today),
             **self.layout.calendar,
             "mode": scope.mode,
-            "transactions_allowed": scope.deep,
+            "transactions_allowed": scope.permits("transactions"),
+            **({"condition": self.condition} if self.condition else {}),
             "merchant_aliases": scope.deep and scope.hide_merchant,
             "protected": scope.protect,
             "stale": self.book.stale,
         }
 
     def dispatch(self, name: str, args: dict):
+        if self.condition and name in {
+            "list_accounts",
+            "simulate_budget",
+            "exclude_expense",
+            "query_bql",
+        }:
+            raise ValueError("本地条件只允许汇总")
         if name in {"add_metric", "add_chart", "add_table", "add_section"}:
             return Outcome(self.layout.add(name, args))
         if name == "get_ledger_info":
@@ -355,6 +381,12 @@ class Tools:
     def query(self, name, args):
         if name == "query_bql":
             result = self.book.bql(Bql.model_validate(args).query)
+        elif self.condition:
+            if set(args) != {"condition", "group"} or args["condition"] != self.condition:
+                raise ValueError("须使用完整的本地条件")
+            spec = Query(group=args["group"], filters=self.book.scope.conditions)
+            self.budget.admit(self.book, spec)
+            result = self.book.query(spec)
         else:
             spec = Query(**StatsRequest.model_validate(args).model_dump())
             if not self.book.scope.permits(spec.group) or (
