@@ -60,16 +60,18 @@
 
 ## 🚧 开发中 (In Progress)
 
-- [ ] **发布 V1.0.1 AI 文字筛选和商品分析**（版本发布）
-    Status: ready-for-agent
-    - [x] 同步应用版本和锁文件，核对正式标签对应的更新说明和隐私提示。
-    - [ ] 推送版本标签并核对双平台检查、Lean 证明、容器验收、GitHub Release 及 GHCR。
-    - 依赖：已完成的「按商品计算匹配净收支、同期占比和预算模拟」。
-    - 验收：发布标签指向版本提交，发布正文与更新日志一致，版本镜像和 latest 的摘要与发布记录一致。
-
 ## ✅ 已完成 (Completed)
 
 按主题查看 · [AI 分析报告与金额保护](#ai-分析报告与金额保护) · [只读 MCP 与网页 AI 查询](#外部-agent-只读-mcp-与网页-ai-自然语言查询) · [Grocy 联动与独立订单收货](#grocy-联动与独立订单收货) · [统计图表](#统计图表第一版)
+
+- [x] **发布 V1.0.1 AI 文字筛选和商品分析**（版本发布）
+    Status: ready-for-agent
+    - [x] 同步应用版本和锁文件，核对正式标签对应的更新说明和隐私提示。
+    - [x] 推送版本标签并核对双平台检查、Lean 证明、容器验收、GitHub Release 及 GHCR。
+    - 依赖：已完成的「按商品计算匹配净收支、同期占比和预算模拟」。
+    - 验收：发布标签指向版本提交，发布正文与更新日志一致，版本镜像和 latest 的摘要与发布记录一致。
+    - 2026-12-26 验证：[V1.0.1 正式版](https://github.com/silevilence/beancount_ui/releases/tag/V1.0.1) 对应提交 `539597c`，正文与[更新日志](changelog.md#v101)一致。[发布流水线](https://github.com/silevilence/beancount_ui/actions/runs/51900499633)通过。Linux 和 Windows 各通过 760 项后端测试、跳过 1 项，覆盖率均为 94.00%，前端各通过 529 项。金额保护与 Lean 对照 45 项通过，普通容器和 NAS 挂载验收通过。
+    - 发布时 `ghcr.io/silevilence/beancount_ui:V1.0.1` 和 `latest` 的摘要均为 `sha256:cd004b8356e0e942faf3a3782f5781b6fdddde23df9c7da8c4a1ef8dd649b86d`。按版本、摘要、提交和 `linux/amd64` 平台重建清单，大小 214 字节，SHA-256 与发布附件 `image.txt` 一致。核对使用发布页和镜像仓库元数据，未重新下载镜像或附件。
 
 - [x] **按用时展开 AI 分析过程、公开说明和工具结果**（1 天）
     Status: ready-for-agent
