@@ -4,14 +4,53 @@ namespace L1
 
 def timeGroup (g : Group) : Bool := [.month, .week, .day].contains g
 
+-- Text is case folded before matching. Blocked fields cannot be probed,
+-- even through a negated condition. Aliases are for grouping only.
+def textMatches (m : Meta) (t : Term) : Bool :=
+  let value := match t.field with
+    | .merchant => m.merchant
+    | .narration => m.note
+    | .transaction_memo => m.transactionMemo
+    | .posting_memo => m.postingMemo
+  !m.blocked.contains t.field && !value.isEmpty &&
+    match t.op with
+    | .equals => value == t.word
+    | .contains => value.contains t.word
+    | .excludes => !value.contains t.word
+
+def matchesAll (cs : Conditions) (m : Meta) :=
+  cs.all fun clause => clause.any (textMatches m)
+
+-- Apply the user's private predicates before substituting public labels.
+def confirmSelection (cs : Conditions) (ps : Ledger) : Ledger :=
+  ps.map fun p => {p with key := {p.key with selected := matchesAll cs p.key}}
+
+theorem confirm_scale (cs : Conditions) (ps : Ledger) (k : Nat) :
+    confirmSelection cs (scale k ps) = scale k (confirmSelection cs ps) := by
+  simp [scale, confirmSelection, Function.comp_def]
+
+def termAllowed (s : Scope) (t : Term) : Bool :=
+  s.deep && !t.word.isEmpty && t.word.length <= 80 &&
+    match t.field with
+    | .merchant => !s.hideMerchant
+    | .narration => !s.hideNote
+    | .transaction_memo | .posting_memo => s.readMemo
+
 def permitted (s : Scope) (q : Query) : Bool :=
+  s.condition == q.condition &&
+  (s.condition.isNone || (s.deep && q.filters.isEmpty && q.account.isNone &&
+    q.month.isNone && q.merchant.isNone && (timeGroup q.group || q.group == .account))) &&
+  q.filters.length <= 8 &&
+  (q.filters.all fun c => !c.isEmpty && c.length <= 6 && c.all (termAllowed s)) &&
   (q.month.all s.months.contains) && (s.deep || q.merchant.isNone) &&
   match q.group with
   | .narration => s.deep && !s.hideNote
   | .merchant | .transactions => s.deep
+  | .transaction_memo | .posting_memo => s.deep && s.readMemo
   | _ => true
 
 def matchesQuery (q : Query) (p : Posting) : Bool :=
+  (q.condition.isNone || p.key.selected) && matchesAll q.filters p.key &&
   (q.month.all (· == p.key.month)) && (q.merchant.all (· == p.key.merchant)) &&
   q.account.all fun a => p.key.account == a || p.key.account.startsWith (a ++ ":")
 
@@ -25,6 +64,8 @@ def groupKey (g : Group) (m : Meta) : String :=
   | .account => m.account
   | .merchant => m.merchant
   | .narration => m.note
+  | .transaction_memo => m.transactionMemo
+  | .posting_memo => m.postingMemo
 
 def calendarKeys (s : Scope) (q : Query) : List String :=
   let days := s.calendar.filter fun (_, _, m) => q.month.all (· == m)
@@ -71,6 +112,7 @@ structure QueryView where
   -- The first matching position encodes equivalence of opaque receipt
   -- handles within this dataset. It is not the original transaction id.
   details : List (Nat × String × String × Option String)
+  memos : List (String × String)
   truncated : Bool
   sampleOnly : Bool
   extrema : List (Option (String × String))
@@ -87,11 +129,14 @@ def queryView (s : Scope) (q : Query) (ps : Ledger) : Option QueryView :=
         (selected.findIdx fun x => x.key.transaction == p.key.transaction,
           p.key.account, p.key.merchant, if s.hideNote then none else some p.key.note)
     else []
-  let extrema := if q.group == .month && q.account.isNone && q.merchant.isNone &&
+  let memos := if s.readMemo && q.group == .transactions then
+      (selected.take 40).map fun p => (p.key.transactionMemo, p.key.postingMemo)
+    else []
+  let extrema := if q.filters.isEmpty && q.condition.isNone && q.group == .month && q.account.isNone && q.merchant.isNone &&
       rows.length <= 40 && rows.length >= 2 then
       [.income, .expenses, .net].map fun f => extremes f rows
     else []
-  some ⟨(rows.take 40).map Row.label, details, rows.length > 1000, rows.length > 40, extrema⟩
+  some ⟨(rows.take 40).map Row.label, details, memos, rows.length > 1000, rows.length > 40, extrema⟩
 
 def query (s : Scope) (q : Query) (book : Ledger) :=
   queryView s q (canonical book)

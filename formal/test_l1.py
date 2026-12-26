@@ -17,6 +17,17 @@ from beancount_ui.ledger import Ledger
 
 FORMAL = Path(__file__).parent
 REQUIRED = {
+    "threshold_leaks",
+    "equality_leaks",
+    "interval_leaks",
+    "rounding_leaks",
+    "numeric_text_leaks",
+    "hidden_search_leaks",
+    "raw_memo_leaks",
+    "matched_row_leaks",
+    "confirm_scale",
+    "text_selected_scale",
+    "confirmed_trace_scale",
     "canonical_scale",
     "rankPreserved",
     "reconstruct",
@@ -49,7 +60,7 @@ def built():
 
 
 def check_dependencies(output):
-    verified = set()
+    verified = set(re.findall(r"'L1\.(\w+)' does not depend on any axioms", output))
     for name, deps in re.findall(r"'L1\.(\w+)' depends on axioms: \[([^\]]*)\]", output):
         assert set(deps.split(", ")) <= {"propext", "Quot.sound", "Classical.choice"}, name
         verified.add(name)
@@ -81,9 +92,11 @@ def sample(tmp_path):
             (5, [40]),
             (5, [40]),
         ]:
-            out.write(f'\n2026-{month:02}-01 * "Cafe" "lunch"\n')
+            note = "88VIP" if month == 3 else "午饭"
+            out.write(f'\n2026-{month:02}-01 * "Cafe" "{note}"\n  memo: "采购"\n')
             for amount in amounts:
-                out.write(f"  Expenses:Food {amount} CNY\n")
+                memo = "牛奶500ml" if month == 1 else "面包"
+                out.write(f'  Expenses:Food {amount} CNY\n    memo: "{memo}"\n')
             out.write("  Assets:Cash\n")
         for day in ("01", "31"):
             out.write(f'\n2026-07-{day} * "lunch"\n  Expenses:Food 80 CNY\n  Assets:Cash\n')
@@ -148,4 +161,137 @@ def test_public_decisions_match_lean(built, tmp_path):
     data = weeks.dispatch("get_statistics", {"group": "week", "month": "2026-07"}).data
     frequency = weeks.dispatch("purchase_frequency", {"dataset": data["id"]})
     actual["julyWeeks"] = frequency.data["observation"]
+    locked = Scope(
+        **(
+            scope.model_dump()
+            | {
+                "memo": "local",
+                "conditions": [
+                    [{"field": "merchant", "op": "equals", "word": "Cafe"}],
+                    [
+                        {"field": "posting_memo", "op": "contains", "word": "500ml"},
+                        {"field": "narration", "op": "contains", "word": "88VIP"},
+                    ],
+                    [{"field": "transaction_memo", "op": "excludes", "word": "取消"}],
+                ],
+            }
+        )
+    )
+    local = Tools(Book(ledger, locked))
+    dataset = local.dispatch(
+        "get_statistics", {"group": "account", "condition": local.info()["condition"]}
+    ).data
+    from beancount_ui.analysis.report import source
+
+    evidence = source(local.view, local.layout.datasets[dataset["id"]])
+    actual["textSelection"] = [int(row["label"][5:7]) for row in evidence["details"]]
     assert actual == expected
+
+
+# Inventory keyed by the *excluded operation*. One witness may cover multiple
+# lowerings to the same predicate, but a note cannot replace a known witness.
+EXCLUDED = {
+    "threshold": ("threshold_leaks", {"gt": 40}),
+    "equality": ("equality_leaks", {"amount": 30}),
+    "interval": ("interval_leaks", {"between": [20, 40]}),
+    "rounded": ("rounding_leaks", {"round": 2}),
+    "numeric_text": (
+        "numeric_text_leaks",
+        {"filters": [[{"field": "number", "op": "contains", "word": "3"}]]},
+    ),
+    "hidden_search": (
+        "hidden_search_leaks",
+        {"filters": [[{"field": "posting_memo", "op": "contains", "word": "奶"}]]},
+    ),
+    "raw_memo": ("raw_memo_leaks", None),
+    "matched_row": ("matched_row_leaks", None),
+    "rewrite": ("hidden_search_leaks", None),
+    "bql": ("threshold_leaks", None),
+    "arbitrary": ("备注", {"filters": [[{"field": "merchant", "op": "regex", "word": ".*"}]]}),
+    "local_net": ("备注", None),
+    "guessed_label": (
+        "备注",
+        {"filters": [[{"field": "merchant", "op": "contains", "word": "500ml"}]]},
+    ),
+    "overlap": ("备注", None),
+}
+
+
+def check_exclusions(text):
+    rows = [line.strip("|").split("|") for line in text.splitlines() if line.startswith("| ")]
+    assert len(rows) == len(EXCLUDED) + 1
+    found = {}
+    for row in rows[1:]:
+        code, operation, reason, explanation, alternative = map(str.strip, row)
+        assert operation and explanation and alternative
+        if reason == "备注":
+            assert len(explanation) >= 15
+        assert reason == "备注" or reason in REQUIRED
+        found[code] = reason
+    assert found == {key: value[0] for key, value in EXCLUDED.items()}
+
+
+def test_exclusions_inventory():
+    text = (FORMAL / "exclusions.md").read_text("utf-8")
+    check_exclusions(text)
+    for broken in (
+        text.replace("threshold_leaks", "备注"),
+        text.replace("| overlap |", "| other |"),
+        re.sub(r"备注 \|[^|]+\|", "备注 | |", text),
+    ):
+        with pytest.raises(AssertionError):
+            check_exclusions(broken)
+
+
+@pytest.mark.parametrize("code", EXCLUDED)
+def test_excluded_operations(code, tmp_path):
+    from beancount_ui.analysis.privacy import QueryBudget
+    from beancount_ui.analysis.queries import Query
+
+    ledger = sample(tmp_path)
+    scope = Scope(start="2026-01-01", end="2026-05-31", currency="CNY", mode="deep")
+    tools = Tools(Book(ledger, scope))
+    if args := EXCLUDED[code][1]:
+        with pytest.raises(ValueError):
+            tools.dispatch("get_statistics", {"group": "month", **args})
+    elif code == "bql":
+        with pytest.raises(ValueError):
+            tools.dispatch(
+                "query_bql",
+                {
+                    "query": "SELECT date, account, payee, narration, number, currency "
+                    "WHERE number > 40"
+                },
+            )
+    elif code == "raw_memo":
+        read = Tools(Book(ledger, scope.model_copy(update={"memo": "read"})))
+        value = read.dispatch("get_statistics", {"group": "transactions"}).data
+        assert "500ml" not in str(value)
+        assert value["rows"][0]["posting_memo"].startswith("分录备注_")
+    elif code == "overlap":
+        budget = QueryBudget()
+        budget.admit(tools.book, Query(group="account", month="2026-02"))
+        with pytest.raises(ValueError):
+            budget.admit(tools.book, Query(group="month", account="Expenses:Food", month="2026-02"))
+    else:
+        locked = Scope(
+            **(
+                scope.model_dump()
+                | {
+                    "memo": "local",
+                    "conditions": [[{"field": "posting_memo", "op": "contains", "word": "500ml"}]],
+                }
+            )
+        )
+        tools = Tools(Book(ledger, locked))
+        args = {"condition": tools.info()["condition"], "group": "month"}
+        data = tools.dispatch("get_statistics", args).data
+        assert data["rows"]
+        with pytest.raises(ValueError):
+            if code == "local_net":
+                tools.dispatch("calculate", dict(dataset=data["id"], field="net", operation="sum"))
+            elif code == "rewrite":
+                tools.dispatch("get_statistics", args | {"month": "2026-01"})
+            else:
+                assert code == "matched_row"
+                tools.dispatch("get_statistics", args | {"group": "transactions"})

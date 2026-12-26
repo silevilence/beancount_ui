@@ -22,8 +22,26 @@ from .scope import Scope
 
 MAX_ROWS = 1000
 TIME = ("month", "week", "day")
-GROUPS = (*TIME, "account", "merchant", "narration", "transactions")
-Group = Literal["month", "week", "day", "account", "merchant", "narration", "transactions"]
+GROUPS = (
+    *TIME,
+    "account",
+    "merchant",
+    "narration",
+    "transactions",
+    "transaction_memo",
+    "posting_memo",
+)
+Group = Literal[
+    "month",
+    "week",
+    "day",
+    "account",
+    "merchant",
+    "narration",
+    "transactions",
+    "transaction_memo",
+    "posting_memo",
+]
 
 
 class StatsRequest(BaseModel):
@@ -36,6 +54,7 @@ class StatsRequest(BaseModel):
 
 class Query(StatsRequest):
     filters: Filters | None = None
+    blocked: frozenset[tuple[str, str]] = Field(default_factory=frozenset, exclude=True)
 
 
 @dataclass(frozen=True)
@@ -50,10 +69,12 @@ class Entry:
     transaction_memo: str = ""
     posting_memo: str = ""
 
-    def matches(self, filters: Filters) -> bool:
-        return all(
-            any(term.matches(getattr(self, term.field)) for term in clause) for clause in filters
-        )
+    def matches(self, spec: Query) -> bool:
+        def matches(term):
+            value = getattr(self, term.field)
+            return (term.field, value) not in spec.blocked and term.matches(value)
+
+        return all(any(matches(t) for t in clause) for clause in spec.filters or ())
 
     def detail(self):
         return {
@@ -192,7 +213,7 @@ class Book:
                 or e.account.startswith(spec.account + ":")
             )
             and (not spec.merchant or e.merchant == spec.merchant)
-            and (not spec.filters or e.matches(spec.filters))
+            and (not spec.filters or e.matches(spec))
         ]
         return start, end, items
 
@@ -200,6 +221,11 @@ class Book:
         start, end, entries = self.matching(spec)
         with localcontext(prec=self.precision):
             rows = aggregate(entries, spec, start, end)
+            if spec.group == "transactions" and self.scope.memo == "read":
+                for row, entry in zip(rows, entries, strict=False):
+                    row.update(
+                        transaction_memo=entry.transaction_memo, posting_memo=entry.posting_memo
+                    )
         return Dataset(
             secrets.token_hex(4),
             self.revision,

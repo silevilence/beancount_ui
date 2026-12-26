@@ -1,5 +1,5 @@
 import Lean.Data.Json
-import L1.InsightExamples
+import L1.TextExamples
 
 open Lean L1 L1.Examples
 
@@ -45,4 +45,6 @@ def main : IO Unit := do
     let some (f,_) := insight s q op {} sample | throw (IO.userError key)
     pairs := (key, project f) :: pairs
   pairs := ("julyWeeks", toJson (weekly (some 7))) :: pairs
+  let picked := matched.filter (matchesQuery byCategory)
+  pairs := ("textSelection", toJson (picked.map (fun p => p.key.month))) :: pairs
   IO.println (Json.mkObj pairs).compress

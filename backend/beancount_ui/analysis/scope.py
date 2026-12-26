@@ -70,6 +70,8 @@ class Scope(BaseModel):
             return True
         if not self.deep or self.conditions:
             return False
+        if group in {"transaction_memo", "posting_memo"}:
+            return self.memo == "read"
         return group in {"merchant", "transactions"} or (
             group == "narration" and not self.hide_note
         )

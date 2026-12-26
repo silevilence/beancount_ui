@@ -8,6 +8,22 @@ its divisor is part of a wire message.
 -/
 namespace L1
 
+inductive TextField where
+  | merchant | narration | transaction_memo | posting_memo
+  deriving Repr, DecidableEq
+
+inductive TextOp where
+  | equals | contains | excludes
+  deriving Repr, DecidableEq
+
+structure Term where
+  field : TextField
+  op : TextOp
+  word : String
+  deriving Repr, DecidableEq
+
+abbrev Conditions := List (List Term)
+
 structure Meta where
   transaction : Nat
   day : Nat
@@ -17,6 +33,11 @@ structure Meta where
   merchant : String
   note : String
   income : Bool
+  transactionMemo : String := ""
+  postingMemo : String := ""
+  -- Private preprocessing of a confirmed condition. Never a response field.
+  selected : Bool := false
+  blocked : List TextField := []
   deriving Repr, DecidableEq
 
 structure Posting where
@@ -92,10 +113,12 @@ structure Scope where
   -- All authorized days in order, including days without postings.
   calendar : List (Nat × Nat × Nat) := []  -- day, week, month
   shortMonths : List Nat := []
+  readMemo : Bool := false
+  condition : Option Nat := none
   deriving Repr, DecidableEq
 
 inductive Group where
-  | month | week | day | account | merchant | narration | transactions
+  | month | week | day | account | merchant | narration | transactions | transaction_memo | posting_memo
   deriving Repr, DecidableEq
 
 structure Query where
@@ -103,6 +126,8 @@ structure Query where
   month : Option Nat := none
   account : Option String := none
   merchant : Option String := none
+  filters : Conditions := []
+  condition : Option Nat := none
   deriving Repr, DecidableEq
 
 inductive Field where
@@ -127,7 +152,13 @@ structure Finding where
   slot : Slot := .absent
   deriving Repr, DecidableEq
 
-abbrev FilterKey := Option String × Option String × Option Nat
+structure FilterKey where
+  account : Option String
+  merchant : Option String
+  month : Option Nat
+  filters : Conditions
+  condition : Option Nat
+  deriving Repr, DecidableEq
 
 structure Budget where
   filters : List FilterKey := []

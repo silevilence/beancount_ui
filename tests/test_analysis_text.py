@@ -162,3 +162,52 @@ def test_local_scope_cannot_be_rewritten(orders):
         with pytest.raises(ValueError):
             tools.dispatch("get_statistics", args)
     assert tools.dispatch("get_statistics", {"group": "week", "condition": token}).data["rows"]
+
+
+def test_authorized_direct_query(orders):
+    from beancount_ui.analysis.tools import Tools
+
+    tools = Tools(Book(orders, Scope(**MONTH, memo="read")))
+
+    def query(group, **kwargs):
+        return tools.dispatch("get_statistics", dict(group=group, **kwargs)).data
+
+    visible = query("transactions")
+    assert "500ml" not in str(visible) and "家庭采购" in str(visible)
+    assert visible["rows"][0]["posting_memo"] == "抽纸"
+    assert (
+        query("posting_memo", filters=[[term("电器", "narration", "equals")]])["rows"][0]["label"]
+        == "酸奶机"
+    )
+    assert not query("month", filters=[[term("牛奶")]])["rows"]
+    with pytest.raises(ValueError):
+        query("day", filters=[[term("500ml")]])
+    with pytest.raises(ValueError):
+        query("month", threshold=20)
+
+
+def test_mixed_threshold_is_not_silently_removed(orders, monkeypatch):
+    from beancount_ui.app import create_app
+    from fastapi.testclient import TestClient
+    from test_analysis_api import BASE, setup_run
+
+    client = TestClient(create_app(orders.settings))
+    params, _, calls = setup_run(
+        client, monkeypatch, None, MONTH | dict(memo="local", conditions=DAIRY)
+    )
+    for text in [
+        "淘宝买牛奶单笔超过100元的合计",
+        "牛奶花了多少，金额大于 40 的总计",
+        "牛奶金额在20到50元之间",
+    ]:
+        error = client.post(BASE + "/preview", json=params | {"question": text})
+        assert error.status_code == 409 and "金额门槛" in error.text
+    for text in [
+        "按月比较牛奶支出",
+        "牛奶500ml 的金额",
+        "牛奶退款有几次",
+        "金额大于零",
+        "比2026年8月高吗",
+    ]:
+        assert client.post(BASE + "/preview", json=params | {"question": text}).is_success
+    assert not calls

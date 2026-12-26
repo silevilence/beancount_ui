@@ -7,13 +7,21 @@ from .calculations import Calculation, Finding, calculate
 from .privacy import Reference, Visibility, normalized
 from .queries import Dataset
 
-NAMES = {"商家": "merchant", "科目": "account", "摘要": "narration"}
+NAMES = {
+    "商家": "merchant",
+    "科目": "account",
+    "摘要": "narration",
+    "交易备注": "transaction_memo",
+    "分录备注": "posting_memo",
+}
 REFERENCE = re.compile(
     r"(?P<prefix>[¥￥$€£])?(?P<number>\{\{[mp]_[a-z]{8}\}\})"
     r"(?P<suffix>[ \t]*(?:[%％]|元|[A-Z]{2,12}(?![a-zA-Z])))?"
-    r"|(?P<name>(?P<kind>商家|科目|摘要)_[a-z]{8})(?![a-zA-Z0-9_])"
+    r"|(?P<name>(?P<kind>商家|科目|摘要|交易备注|分录备注)_[a-z]{8})(?![a-zA-Z0-9_])"
 )
-FRAGMENT = re.compile(r"\{\{|\}\}|(?:商家|科目|摘要)\\?_|(?<![a-z])(?:[mp]|tx|f)_[a-z]{5,}", re.I)
+FRAGMENT = re.compile(
+    r"\{\{|\}\}|(?:商家|科目|摘要|交易备注|分录备注)\\?_|(?<![a-z])(?:[mp]|tx|f)_[a-z]{5,}", re.I
+)
 SYMBOLS = {"¥": ("CNY", "JPY"), "￥": ("CNY", "JPY"), "$": ("USD",), "€": ("EUR",), "£": ("GBP",)}
 FIELDS = {"income": "收入", "expenses": "支出", "net": "结余"}
 DISTRIBUTION = re.compile(r"(支出|收入)(?:的|分类)?(?:分布|构成|结构)")
@@ -31,8 +39,8 @@ def check_binding(before: str, ref: Reference):
     # Check explicit public labels only. Neither a rejection nor its message
     # should depend on the value of any masked amount.
     clause = re.split(r"[。\n！？；;!?]", before)[-1]
-    if ref.label.startswith(("商家_", "科目_", "摘要_")):
-        aliases = re.findall(r"(?:商家|科目|摘要)_[a-z]{8}", clause)
+    if ref.label.startswith(("商家_", "科目_", "摘要_", "交易备注_", "分录备注_")):
+        aliases = re.findall(r"(?:商家|科目|摘要|交易备注|分录备注)_[a-z]{8}", clause)
         if aliases and aliases[-1] != ref.label:
             raise invalid_reference()
     measure = re.search(

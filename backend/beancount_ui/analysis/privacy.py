@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 from threading import Lock
 
+from .conditions import FIELDS, Filters
 from .queries import TIME, Book, Dataset, Entry, Query
 
 # Fail closed for names and ledger free text. They need not be sent to group locally.
@@ -210,34 +211,51 @@ class Visibility:
                 return month
         return ""
 
+    def mask_label(self, field: str, value: str) -> bool:
+        folded = normalized(value).casefold()
+        return bool(
+            (field == "merchant" and self.scope.hide_merchant)
+            or INSTRUCTION.search(value)
+            or any(s.casefold() in folded for s in self.hidden)
+            or (self.scope.protect and value and self.mask_label_literal(value))
+        )
+
+    @staticmethod
+    def mask_label_literal(value):
+        return (
+            not NAME.fullmatch(value)
+            or NUMBER.search(value)
+            or SPELLED.search(value)
+            or mask_encoded_text(value) != value
+        )
+
+    def blocked_labels(self, filters: Filters):
+        fields = {t.field for c in filters for t in c}
+        if not fields <= self.scope.text_fields() or self.scope.conditions:
+            raise ValueError("未授权文字筛选")
+        for clause in filters:
+            for t in clause:
+                if (self.scope.protect and self.mask_label_literal(t.word)) or INSTRUCTION.search(
+                    t.word
+                ):
+                    raise ValueError("请使用本地匹配")
+        labels = {(field, getattr(e, field)) for field in fields for e in self.book.entries}
+        return frozenset((field, value) for field, value in labels if self.mask_label(field, value))
+
     def name(self, field: str, value: str):
-        if field not in {"account", "merchant", "narration"}:
+        if field not in {"account", *FIELDS}:
             raise ValueError("不支持的分组")
         if field != "account" and not self.scope.deep:
             raise ValueError("未授权明细")
+        if field.endswith("_memo") and not self.scope.permits(field):
+            raise ValueError("未授权备注")
         if field == "narration" and self.scope.hide_note:
             raise ValueError("摘要已隐藏")
         if (field, value) in self.names:
             return self.names[field, value]
         alias = value or "（未填写）"
-        folded = normalized(value).casefold()
-        if (
-            (field == "merchant" and self.scope.hide_merchant)
-            or INSTRUCTION.search(value)
-            or any(s.casefold() in folded for s in self.hidden)
-            or (
-                self.scope.protect
-                and value
-                and (
-                    not NAME.fullmatch(value)
-                    or NUMBER.search(value)
-                    or SPELLED.search(value)
-                    or mask_encoded_text(value) != value
-                )
-            )
-            or (field, alias) in self.originals
-        ):
-            prefix = {"account": "科目_", "merchant": "商家_", "narration": "摘要_"}[field]
+        if self.mask_label(field, value) or (field, alias) in self.originals:
+            prefix = ("科目" if field == "account" else FIELDS[field]) + "_"
             alias = unique_alias(prefix, lambda name: (field, name) in self.originals)
         self.names[field, value] = alias
         self.originals[field, alias] = value
@@ -289,6 +307,8 @@ class Visibility:
         keys = {"label", *VALUE_FIELDS}
         if group == "transactions":
             keys.update(("account", "merchant", "narration"))
+            if self.scope.memo == "read" and not result.query:
+                keys.update(("posting_memo", "transaction_memo"))
         rows = []
         if group == "transactions" and not result.query:
             _, _, entries = self.book.matching(result.spec)
@@ -307,6 +327,9 @@ class Visibility:
                     item["receipt"] = handles[transaction]
                 item["merchant"] = self.name("merchant", row["merchant"])
                 item["account"] = self.name("account", row["account"])
+                if "posting_memo" in keys:
+                    for field in ("posting_memo", "transaction_memo"):
+                        item[field] = self.name(field, row[field])
                 if not self.scope.hide_note:
                     item["narration"] = self.name("narration", row["narration"])
             for field in VALUE_FIELDS:

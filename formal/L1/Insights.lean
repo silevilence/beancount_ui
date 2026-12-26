@@ -17,9 +17,11 @@ inductive Insight where
 
 def allowFilter (book : Ledger) (q : Query) (b : Budget) : Option Budget := Id.run do
   let a := if q.account == some "Expenses" || q.account == some "Income" then none else q.account
-  let key := (a, q.merchant, q.month)
-  if key == (none, none, none) || b.filters.contains key then return some b
-  if b.filters.length >= 8 || (a.isSome && q.merchant.isSome && q.month.isSome) then return none
+  let key : FilterKey := ⟨a, q.merchant, q.month, q.filters, q.condition⟩
+  let dims := [a.isSome, q.merchant.isSome, q.month.isSome,
+               !q.filters.isEmpty || q.condition.isSome]
+  if key == ⟨none, none, none, [], none⟩ || b.filters.contains key then return some b
+  if b.filters.length >= 8 || dims.count true >= 3 then return none
   let ids := (book.zipIdx.filter fun p => matchesQuery q p.1).map Prod.snd
   if ids.length < 3 && ids.any b.small.contains then return none
   return some ⟨key :: b.filters, if ids.length < 3 then ids ++ b.small else b.small⟩
@@ -104,9 +106,10 @@ def runInsight (s : Scope) (q : Query) (op : Insight) (b : Budget)
     guard (timeGroup q.group)
     return (purchases s q selected rows (op == .purchase_size), b)
   | .simulate_budget preset excluded =>
-    guard (category q && !excluded)
+    guard (q.filters.isEmpty && q.condition.isNone && category q && !excluded)
     return (simulate selected preset, b)
   | .exclude_expense m receipt =>
+    guard (q.filters.isEmpty && q.condition.isNone)
     guard (m.isNone || q.month.isNone || m == q.month)
     let requested := m.orElse fun _ => q.month
     match receipt with
@@ -145,6 +148,16 @@ theorem selected_scale (book : Ledger) (k : Nat) (test : Meta → Bool) :
   | cons p ps ih =>
     unfold scale at *
     cases h : test p.key <;> simp [h, ih]
+
+theorem text_selected_scale (q : Query) (book : Ledger) (k : Nat) :
+    (scale k book).filter (matchesQuery q) = scale k (book.filter (matchesQuery q)) := by
+  induction book with
+  | nil => rfl
+  | cons p ps ih =>
+    have h : matchesQuery q {p with ticks := (k : Int) * p.ticks} = matchesQuery q p := rfl
+    unfold scale at *
+    simp only [List.map_cons, List.filter_cons, h, ih]
+    split <;> rfl
 
 theorem expense_scale (book : Ledger) (k : Nat) :
     (subtotal "" (scale k book)).expenses = (k : Int) * (subtotal "" book).expenses := by

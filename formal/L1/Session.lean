@@ -87,7 +87,9 @@ def toolStep (d : Decisions) (p : Public) (a : Action) (draws : List Nat) :
   let lookup := fun id => if active p id then p.sources.lookup id else none
   match a with
   | .get_ledger_info => return (.info s, p)
-  | .list_accounts => return (.accounts d.accounts, p)
+  | .list_accounts =>
+    guard s.condition.isNone
+    return (.accounts d.accounts, p)
   | .get_statistics q =>
     let view ← d.stats s q
     let b ← d.limit q p.budget
@@ -96,6 +98,7 @@ def toolStep (d : Decisions) (p : Public) (a : Action) (draws : List Nat) :
             {register p id slots with budget := b, sources := (id, q) :: p.sources})
   | .calculate id op field =>
     let q ← lookup id
+    guard (field != .net || (q.condition.isNone && q.filters.isEmpty))
     let filteredNet := field == .net && (q.account.isSome || q.merchant.isSome)
     let full : Query := {group := .month, month := q.month}
     if filteredNet then
@@ -133,7 +136,7 @@ def transition (d : Decisions) (p : Public) (a : Action) (draws : List Nat) :
       return (.history sources facts,
         {p with sources, findings := facts, calls := 0, failures := 0, betweenTurns := false})
     return halt
-  if p.calls >= 20 || p.failures >= 3 then return halt
+  if p.calls >= 48 || p.failures >= 3 then return halt
   let next := {p with calls := p.calls + 1}
   match toolStep d next a draws with
   | none => return (.retry, {next with failures := p.failures + 1})

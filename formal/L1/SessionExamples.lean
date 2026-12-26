@@ -24,7 +24,7 @@ def runExample (x : Ledger) := trace x adaptive tape initial []
   | _ => false)
 #guard (step sample initial (.analyze 0 .purchase_frequency) []).1 == .retry
 #guard (step sample {initial with failures := 3} .invalid []).1 == .terminated
-#guard (step sample {initial with calls := 20} .list_accounts []).1 == .terminated
+#guard (step sample {initial with calls := 48} .list_accounts []).1 == .terminated
 #guard (step sample initial (.get_statistics selected) [2,2]).1 == .retry
 
 -- A two-tick cap allows either one or two ticks.

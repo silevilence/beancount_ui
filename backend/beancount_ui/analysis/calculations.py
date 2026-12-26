@@ -139,7 +139,11 @@ def rate(change: Decimal, base: Decimal):
 def category_history(book: Book, result: Dataset, finding: Finding):
     """Compare the two calendar endpoints, including missing categories as zero."""
     spec = result.spec
-    if spec.group not in {"account", "merchant", "narration"} or spec.month or result.query:
+    if (
+        spec.group not in {"account", "merchant", "narration", "transaction_memo", "posting_memo"}
+        or spec.month
+        or result.query
+    ):
         finding.observation = "需要跨月的分类或商家汇总"
         return
     start, end, items = book.matching(spec)

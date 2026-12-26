@@ -1,4 +1,15 @@
-import L1.SessionExamples
+import L1.TextExamples
+#print axioms L1.threshold_leaks
+#print axioms L1.equality_leaks
+#print axioms L1.interval_leaks
+#print axioms L1.rounding_leaks
+#print axioms L1.numeric_text_leaks
+#print axioms L1.hidden_search_leaks
+#print axioms L1.raw_memo_leaks
+#print axioms L1.matched_row_leaks
+#print axioms L1.confirm_scale
+#print axioms L1.text_selected_scale
+#print axioms L1.confirmed_trace_scale
 
 #print axioms L1.step_safe
 #print axioms L1.decisions_scale

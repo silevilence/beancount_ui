@@ -12,6 +12,7 @@ import pytest
 from beancount_ui.analysis import privacy, queries
 from beancount_ui.analysis.answers import PRESET_RATE
 from beancount_ui.analysis.calculations import Field, Insight, Operation
+from beancount_ui.analysis.conditions import Operator, TextField
 from beancount_ui.analysis.queries import Book, Group
 from beancount_ui.analysis.scope import Scope
 from beancount_ui.analysis.tools import ANALYSES, Tools, definitions
@@ -53,7 +54,7 @@ def check_contract(schema, mode, hide):
     expected = {key: fields.copy() for key, fields in FIELDS.items()}
     groups = {"day", "week", "month", "account"}
     if deep:
-        expected["get_statistics"].add("merchant")
+        expected["get_statistics"].update({"merchant", "filters"})
         expected["exclude_expense"].add("receipt")
         groups.update({"merchant", "transactions"})
         if not hide:
@@ -64,6 +65,19 @@ def check_contract(schema, mode, hide):
     assert all(v["additionalProperties"] is False for v in functions.values())
     stats = functions["get_statistics"]["properties"]
     assert set(stats["group"]["enum"]) == groups
+    if deep:
+        term = stats["filters"]["items"]["items"]
+        assert not term["additionalProperties"]
+        assert set(term["properties"]) == {"field", "op", "word"}
+        assert (
+            set(term["properties"]["op"]["enum"])
+            == variants("Basic", "TextOp")
+            == set(get_args(Operator))
+        )
+        assert set(get_args(TextField)) == variants("Basic", "TextField")
+        assert set(term["properties"]["field"]["enum"]) == (
+            {"merchant"} if hide else {"merchant", "narration"}
+        )
     compute = functions["calculate"]["properties"]
     assert set(compute["operation"]["enum"]) == variants("Basic", "Op") == set(get_args(Operation))
     assert set(compute["field"]["enum"]) == variants("Basic", "Field") == set(get_args(Field))
@@ -364,3 +378,47 @@ def test_inline_answer_changes_locally_but_not_in_followup_payload(tmp_path, mon
     left, text1 = trace(1)
     right, text2 = trace(7)
     assert left == right and text1 != text2
+
+
+@pytest.mark.parametrize("memo", ["off", "local", "read"])
+@pytest.mark.parametrize("hide_merchant", [True, False])
+@pytest.mark.parametrize("hide_note", [True, False])
+def test_text_inventory(ledger, memo, hide_merchant, hide_note):
+    conditions = (
+        [[{"field": "transaction_memo", "op": "contains", "word": "私密"}]]
+        if memo == "local"
+        else None
+    )
+    scope = Scope(
+        **SCOPE,
+        mode="deep",
+        memo=memo,
+        hide_merchant=hide_merchant,
+        hide_note=hide_note,
+        conditions=conditions,
+    )
+    catalog = {
+        t["function"]["name"]: t["function"]["parameters"] for t in definitions(Book(ledger, scope))
+    }
+    stats = catalog["get_statistics"]
+    fields = stats["properties"]
+    groups = set(fields["group"]["enum"])
+    assert "query_bql" not in catalog
+    if conditions:
+        assert set(fields) == set(stats["required"]) == {"group", "condition"}
+        assert groups == {"day", "week", "month", "account"}
+        assert set(catalog) == set(FIELDS) - {"list_accounts", "simulate_budget", "exclude_expense"}
+        return
+    assert groups == variants("Basic", "Group") - ({"narration"} if hide_note else set()) - (
+        {"transaction_memo", "posting_memo"} if memo == "off" else set()
+    )
+    allowed = groups & variants("Basic", "TextField")
+    if hide_merchant:
+        allowed.discard("merchant")
+    assert set(fields) == {"month", "group", "account", "merchant"} | (
+        {"filters"} if allowed else set()
+    )
+    if allowed:
+        term = fields["filters"]["items"]["items"]["properties"]
+        assert set(term["field"]["enum"]) == allowed
+        assert set(term["op"]["enum"]) == variants("Basic", "TextOp")

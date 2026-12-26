@@ -4,10 +4,11 @@ import json
 from dataclasses import dataclass
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
 from .answers import AnswerIssue, one_preset
 from .calculations import Calculation, calculate
+from .conditions import Filters, Term
 from .insights import REDUCTIONS, budget_excluded, exclude_expense, purchases, simulate_budget
 from .privacy import QueryBudget, Visibility, monthly_extremes, opaque
 from .queries import GROUPS, Book, Query, StatsRequest
@@ -91,6 +92,9 @@ def tool(name, description, params=Empty):
     }
 
 
+FILTERS = TypeAdapter(Filters)
+
+
 def definitions(book: Book):
     stats = tool(
         "get_statistics",
@@ -110,6 +114,16 @@ def definitions(book: Book):
         stats["function"]["description"] = (
             "只按已授权的本地条件汇总。传入 scope.condition 与 group，禁止增加筛选。"
         )
+    elif allowed := book.scope.text_fields():
+        schema = FILTERS.json_schema()
+        schema.pop("$defs")
+        term = Term.model_json_schema()
+        term["properties"]["field"]["enum"] = sorted(allowed)
+        schema["items"]["items"] = term
+        schema["description"] = (
+            "仅匹配模型可见原文。外层各组为且，组内各条件为或。最多八组六项，逐字匹配。"
+        )
+        fields["filters"] = schema
     exclude = tool(
         "exclude_expense",
         "假设排除指定月某一具体支出科目的全部净支出，用按该科目筛选的 dataset 和 month。"
@@ -244,6 +258,8 @@ class Tools:
             item.update(monthly_extremes(dataset))
             if self.condition:
                 item["condition"] = self.condition
+            elif spec.filters:
+                item["filters"] = FILTERS.dump_python(spec.filters, mode="json")
             if dataset.receipts:
                 # Reuse only the returned handles with their authorized metadata.
                 # Do not replay local details, amounts or snapshot row numbers.
@@ -388,7 +404,15 @@ class Tools:
             self.budget.admit(self.book, spec)
             result = self.book.query(spec)
         else:
-            spec = Query(**StatsRequest.model_validate(args).model_dump())
+            request = args.copy()
+            filters = (
+                FILTERS.validate_python(request.pop("filters")) if "filters" in request else None
+            )
+            spec = Query(
+                **StatsRequest.model_validate(request).model_dump(),
+                filters=filters,
+                blocked=self.view.blocked_labels(filters) if filters else frozenset(),
+            )
             if not self.book.scope.permits(spec.group) or (
                 not self.book.scope.deep and "merchant" in args
             ):
@@ -405,6 +429,10 @@ class Tools:
         if result.id in self.layout.datasets:
             raise ValueError("查询编号重复")
         visible = self.view.dataset(result)
+        if result.spec.filters and not self.condition:
+            visible["match_scope"] = (
+                "仅匹配可见文字，不含代号所指原文。如需完整匹配请在文字筛选与备注中确认条件。"
+            )
         if result.spec.month:
             visible["month"] = result.spec.month
         self.layout.datasets[result.id] = result

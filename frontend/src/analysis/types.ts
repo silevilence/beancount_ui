@@ -135,6 +135,8 @@ export const groups = {
   account: "科目",
   merchant: "商家",
   narration: "摘要",
+  transaction_memo: "交易备注",
+  posting_memo: "分录备注",
   transactions: "分录",
 };
 export type Group = keyof typeof groups;
