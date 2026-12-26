@@ -118,6 +118,7 @@ class Reference:
     field: str
     value: str
     unit: str
+    label: str = ""
 
 
 def opaque(prefix):
@@ -251,7 +252,7 @@ class Visibility:
             raise ValueError("请使用当前分析返回的科目或商家")
         return value
 
-    def number(self, dataset: str, index: int, field: str, value: str, unit: str):
+    def number(self, dataset: str, index: int, field: str, value: str, unit: str, label: str = ""):
         if not self.scope.protect:
             return value
         key = dataset, index, field
@@ -261,7 +262,7 @@ class Visibility:
             )
             token = "{{" + alias + "}}"
             self.tokens[key] = token
-            self.values[token] = Reference(dataset, field, value, unit)
+            self.values[token] = Reference(dataset, field, value, unit, label)
         return self.tokens[key]
 
     def resolve(self, token: str) -> Reference:
@@ -295,8 +296,6 @@ class Visibility:
             if row.keys() != keys:
                 raise ValueError("无法安全发送此结果")
             item = {"label": self.label(group, row["label"])}
-            for field in VALUE_FIELDS:
-                item[field] = self.number(result.id, index, field, row[field], result.currency)
             if group == "transactions":
                 if not result.query:
                     transaction = entries[index].transaction
@@ -309,6 +308,15 @@ class Visibility:
                 item["account"] = self.name("account", row["account"])
                 if not self.scope.hide_note:
                     item["narration"] = self.name("narration", row["narration"])
+            for field in VALUE_FIELDS:
+                item[field] = self.number(
+                    result.id,
+                    index,
+                    field,
+                    row[field],
+                    result.currency,
+                    item.get("merchant", item["label"]),
+                )
             rows.append(item)
         return {
             "id": result.id,

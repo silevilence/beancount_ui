@@ -19,12 +19,14 @@ Python 文件均位于 [backend/beancount_ui/analysis](../backend/beancount_ui/a
 | min、max、rank | calculations.calculate | calculation_scale / ordered | 首个并列项、负值、前五项 |
 | difference、compare、trend | calculations.calculate | calculation_scale / trend | 时段不足、首末相等但中途波动 |
 | growth、mom、yoy | calculations.calculate | calculation_scale / change | 基期缺失或非正、增减方向 |
-| share、concentration | calculations.calculate | calculation_scale / compute | 负值、零分母、正好一半、最高项金额只在本地 |
+| share、concentration | calculations.calculate | calculation_scale / compute | 负值、零分母、正好一半、最高项占比 |
 | anomaly | calculations.calculate | calculation_scale / outliers | 双倍中位数、离差阈值、四期下限 |
 | volatility | calculations.calculate | calculation_scale / compute | 总体方差的整数比较、总和为零 |
 | contribution、recurring | calculations.category_history | calculation_scale / history | 增额与增幅排序不同、连续三个月有非零活动 |
 
 `Examples.lean` 用可计算的命题核对边界。`Basic.lean` 中两个反例展示直接暴露绝对阈值或舍入后的判零会导致差异。它们不属于允许操作。
+
+直接回答还会用到 Python 返回的合计、前五项金额和占比、增长明细代号。Lean 的 `Finding.slot` 只表示主结果。额外字段、正文替换和追问时的代号复用由 [Python 成对账本测试](../tests/test_analysis_l1.py) 核对，未对这些字段的序列化做程序级证明。
 
 
 ## 消费分析和模拟

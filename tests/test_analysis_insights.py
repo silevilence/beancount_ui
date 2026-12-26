@@ -112,7 +112,7 @@ def test_frequency_respects_deep_merchant_alias(ledger, monkeypatch):
     scope = SCOPE | {"mode": "deep", "hide_merchant": True, "hide_note": True}
     _, preview, calls = setup_run(client, monkeypatch, model, scope)
     fact = run(client, preview)["report"]["turns"][0]["facts"][0]
-    assert fact["merchant"].startswith("商家_")
+    assert fact["merchant"] == "Deli"
     assert [row["count"] for row in fact["local"]["periods"]] == [1, 2]
     assert "Deli" not in str(calls) and "Other" not in str(calls)
 
@@ -698,14 +698,15 @@ def test_receipt_cards_identify_same_day_same_amount_with_hidden_merchant(ledger
         ["Expenses:Food"],
         ["Expenses:Online"],
     ]
-    assert [f["local"]["receipt"]["merchant"] for f in facts] == aliases
+    assert [f["local"]["receipt"]["merchant"] for f in facts] == ["Cafe", "Market"]
+    assert all(alias.startswith("商家_") for alias in aliases)
     assert [f["local"]["receipt"]["row"] for f in facts] == [1, 2]
-    assert "Market" not in str(facts) and "Cafe" not in str(facts)
+    assert "商家_" not in str(facts)
     assert run(client, follow(client, data, state).json())["phase"] == "ready"
     previous = json.loads(calls[-1]["messages"][1]["content"])["previous"]
     assert previous[0]["findings"]
     assert all("local" not in f for f in previous[0]["findings"])
-    assert "20.00" not in str(calls)
+    assert all(s not in str(calls) for s in ("20.00", "Market", "Cafe"))
 
 
 def test_purchase_evidence_must_match_category_and_period(ledger, monkeypatch):

@@ -67,8 +67,18 @@ export const duration = (seconds: number) =>
 export interface Step {
   label: string;
   ok: boolean;
+  reason?: string;
+  duration_ms?: number;
 }
+export interface ToolDetail {
+  message?: string;
+  name: string;
+  arguments: Record<string, string>;
+  result: Record<string, unknown>;
+}
+export type Activity = Record<number, ToolDetail & { batch: number }>;
 export interface ReportTurn {
+  elapsed_ms?: number;
   answer?: string;
   local_only?: boolean;
   facts?: Array<Finding & { month: string; account: string; merchant: string }>;
@@ -79,6 +89,27 @@ export interface ReportTurn {
   warnings: string[];
   empty: boolean;
 }
+export const calculations: Record<string, string> = {
+  sum: "合计",
+  mean: "平均值",
+  max: "最高值",
+  min: "最低值",
+  median: "中位数",
+  stddev: "总体标准差",
+  difference: "首末差额",
+  share: "最高占比",
+  growth: "首末增幅",
+  mom: "月环比",
+  yoy: "月同比",
+  rank: "排行",
+  trend: "趋势",
+  recurring: "周期记录",
+  anomaly: "异常核对",
+  contribution: "增长来源",
+  compare: "首末对比",
+  concentration: "集中度",
+  volatility: "波动",
+};
 export const fields = { income: "收入", expenses: "支出", net: "结余" };
 export type Field = keyof typeof fields;
 export const groups = {
@@ -199,6 +230,7 @@ export interface Result {
   sequence: number;
   limit: number;
   steps: Step[];
+  activity?: Record<number, ToolDetail>;
   note: string;
   request: Payload | null;
   phase: "running" | "clarification" | "error" | "ready";

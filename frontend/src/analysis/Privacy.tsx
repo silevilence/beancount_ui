@@ -18,6 +18,129 @@ interface Props {
   options: Options;
   close: () => void;
 }
+
+export function PreviewSwitch({
+  checked,
+  change,
+  detail = false,
+  disabled,
+}: {
+  checked: boolean;
+  change: (value: boolean) => void;
+  detail?: boolean;
+  disabled?: boolean;
+}) {
+  return (
+    <label
+      className={detail ? "ar-preview-pref" : "ar-toggle"}
+      title="关闭后，回车或点箭头会直接发送。此浏览器会记住选择。"
+    >
+      <span>
+        发送前预览
+        {detail && <small>关闭后，下次直接发送</small>}
+      </span>
+      <input
+        type="checkbox"
+        role="switch"
+        aria-label="发送前预览"
+        disabled={disabled}
+        checked={checked}
+        onChange={(e) => change(e.target.checked)}
+      />
+    </label>
+  );
+}
+
+export function PrivacyControls({
+  scope,
+  change,
+  compact = false,
+  disabled,
+}: {
+  scope: Scope;
+  change: (patch: Partial<Scope>) => void;
+  compact?: boolean;
+  disabled?: boolean;
+}) {
+  const deep = scope.mode === "deep";
+  const toggle = (
+    key: "hide_merchant" | "hide_note" | "protect",
+    label: string,
+    text: string,
+  ) => (
+    <label
+      className={compact ? "ar-toggle" : "ar-switch"}
+      title={compact ? text : undefined}
+    >
+      <span
+        className={
+          compact && key === "protect"
+            ? scope.protect
+              ? "ar-green"
+              : "ar-red"
+            : undefined
+        }
+      >
+        {label}
+        {!compact && <small>{text}</small>}
+      </span>
+      <input
+        type="checkbox"
+        role="switch"
+        aria-label={label}
+        disabled={disabled}
+        checked={scope[key]}
+        onChange={(e) => change({ [key]: e.target.checked })}
+      />
+    </label>
+  );
+  return (
+    <>
+      <Segmented
+        label="分析权限"
+        options={[
+          { value: "summary", label: "汇总分析", hint: "仅查询时段和科目汇总" },
+          {
+            value: "deep",
+            label: "深度分析",
+            hint: "允许查询单笔收支，可分别隐藏商家和摘要",
+          },
+        ]}
+        disabled={disabled}
+        value={scope.mode}
+        onChange={(v) => {
+          if (v !== scope.mode)
+            change({ mode: v === "deep" ? "deep" : "summary" });
+        }}
+      />
+      {!compact && (
+        <p>
+          {deep
+            ? "可查询单笔收支。商家和摘要可分别隐藏。"
+            : "仅允许按日期和收支科目汇总，不发送交易明细。"}
+        </p>
+      )}
+      <div className={compact ? "ar-toggles" : undefined}>
+        {toggle(
+          "protect",
+          "金额保护",
+          "模型只收到金额和精确比例的随机代号，本地显示真实结果。",
+        )}
+        {deep && (
+          <>
+            {toggle(
+              "hide_merchant",
+              "隐藏商家",
+              "模型只收到代号，对话在本地显示商家原名。",
+            )}
+            {toggle("hide_note", "隐藏摘要", "不显示或发送交易摘要。")}
+          </>
+        )}
+      </div>
+    </>
+  );
+}
+
 export function SettingsDialog({
   options,
   scope,
@@ -34,25 +157,6 @@ export function SettingsDialog({
   const change = (patch: Partial<Scope>) =>
     set((prev) => ({ ...prev, share_amounts: false, ...patch }));
   const unchanged = JSON.stringify(draft) === JSON.stringify(scope);
-  const toggle = (
-    key: "hide_merchant" | "hide_note" | "protect",
-    label: string,
-    text: string,
-  ) => (
-    <label className="ar-switch">
-      <span>
-        {label}
-        <small>{text}</small>
-      </span>
-      <input
-        type="checkbox"
-        role="switch"
-        aria-label={label}
-        checked={draft[key]}
-        onChange={(e) => change({ [key]: e.target.checked })}
-      />
-    </label>
-  );
   return (
     <Dialog
       title="分析设置"
@@ -115,31 +219,7 @@ export function SettingsDialog({
         最近六个完整自然月
       </button>
       <h3>模型可用数据</h3>
-      <Segmented
-        label="分析权限"
-        options={[
-          { value: "summary", label: "汇总分析" },
-          { value: "deep", label: "深度分析" },
-        ]}
-        value={draft.mode}
-        onChange={(v) => change({ mode: v === "deep" ? "deep" : "summary" })}
-      />
-      <p>
-        {deep
-          ? "可查询单笔收支。商家和摘要可分别隐藏。"
-          : "仅允许按日期和收支科目汇总，不发送交易明细。"}
-      </p>
-      {toggle(
-        "protect",
-        "金额保护",
-        "发给模型的账本金额和计算出的精确比例用随机代号替代。本地仍显示真实结果。",
-      )}
-      {deep && (
-        <>
-          {toggle("hide_merchant", "隐藏商家", "用本次分析专用的代号分组。")}
-          {toggle("hide_note", "隐藏摘要", "不显示或发送交易摘要。")}
-        </>
-      )}
+      <PrivacyControls scope={draft} change={change} />
       {!draft.protect && (
         <label className="ar-risk">
           <input
@@ -177,10 +257,14 @@ export function PreviewDialog({
   close,
   confirm,
   adjust,
+  autoPreview,
+  setAutoPreview,
 }: Props & {
   preview: Preview;
   confirm: () => void;
   adjust: () => void;
+  autoPreview: boolean;
+  setAutoPreview: (enabled: boolean) => void;
 }) {
   return (
     <Dialog
@@ -188,6 +272,7 @@ export function PreviewDialog({
       close={close}
       actions={
         <>
+          <PreviewSwitch checked={autoPreview} change={setAutoPreview} detail />
           <button className="ghost" onClick={adjust}>
             <Icon name="sliders" />
             调整设置

@@ -10,6 +10,10 @@ from .privacy import DIGIT, MONTH, MONTH_NAMES, Visibility, monthly_extremes, no
 class AnswerIssue(ValueError):
     """A local instruction, with no text copied from the rejected response."""
 
+    def __init__(self, message: str, reason: str = "回答依据或格式需核对"):
+        super().__init__(message)
+        self.reason = reason
+
 
 def calendar_months(today: date):
     year, month = today.year, today.month
@@ -403,6 +407,7 @@ def check_answer(text, question, calendar, merchant_amount, has_share, view, bud
                 "不要重复比例、档位、成数、金额、代号和数字，不要补查。"
             )
         raise AnswerIssue(
-            "请用 finish_answer 重写简短文字，省略数字、日期范围、代号和占位符。"
-            "保留已有计算，无需补查或新增图表。"
+            "请用 finish_answer 重写简短文字，省略自行填写的数字，只原样引用已有数值代号。"
+            "保留已有计算，无需补查或新增图表。",
+            "回答含未经核验的数字",
         )

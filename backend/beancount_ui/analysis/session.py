@@ -17,14 +17,18 @@ from .queries import Book
 from .scope import Scope
 from .tools import LABELS, Empty, Tools, definitions, encode
 
-CALL_LIMIT = 20
+CALL_LIMIT = 48
 FAILURE_LIMIT = 3
-TIME_LIMIT = 180
+TIME_LIMIT = 300
 MAX_CONTEXT = 160_000
 TURN_LIMIT = 12
 ANSWER_RETRY = (
-    "请用 finish_answer 提供纯文字解读，不填数字、金额或占位符。已有图表则用 finish_report。"
+    "请用 finish_answer 提供简短解读，数值只能原样引用工具返回的代号。已有图表则用 finish_report。"
 )
+
+
+def elapsed_ms(started: float) -> int:
+    return round((monotonic() - started) * 1000)
 
 
 def unique_fields(pairs):
@@ -96,8 +100,13 @@ def instructions():
         "按科目过滤前必须先用 list_accounts 或上文获得完整科目名，不猜测科目。"
         "最大商家金额及占比用对应科目的 merchant 分组计算 share，一次即可，两项都会本地显示。"
         "sum 是全表合计，不能充当单店金额。查询特定商家须以 merchant 代号筛选。"
-        "直接回答用简短纯文本，分段或用短横线列举，不写实际金额、账本比例、占位符或编号。"
-        "要给出数字时先调用对应计算工具，本轮计算会在回答下方自动显示。"
+        "直接回答用简短纯文本，分段或用短横线列举。分析数据时直接在句中引用具体结果，"
+        "不要只给排名或说见下方。保护开启时原样复制工具给的双花括号金额、比例代号和商家代号，"
+        "本地会补全数值、单位和名称。每项必须对应原标签、字段和时间，不能改写代号、"
+        "拼算式、猜数字或写明文金额。保护关闭时用文字解释，由本地展示数值。"
+        "问支出分布或构成时，按科目或商家查支出，一次 share 取 total 和 breakdown，"
+        "写出合计、主要几项各自的 amount 和 share。增长来源引用 contribution 的 changes，"
+        "区分首末差额 difference、增幅 growth 和占总增量比例 contribution。"
         "用户要图表、报表、完整分析或适合多维展示时才添加报告组件，最后调用 finish_report。"
         "问某月主要支出时，用 get_statistics 按 month=YYYY-MM、account=Expenses、group=account "
         "筛选后计算 share。问结余最低的月份用全时段月度数据计算 net 的 min。"
@@ -110,8 +119,10 @@ def instructions():
         "用 add_metric 添加总览，用 add_chart 添加双线趋势图和支出构成图。"
         "增长来源用 contribution，异常用 anomaly。仅在报告中用 add_section 写入关键发现。"
         "可在一次回复中并列调用多个独立工具。先查到真实编号，再用编号，不要发明编号。"
+        "开始查询或转入新的分析任务时，可随工具调用在 content 写一句给用户看的进度说明，"
+        "简述正在核对什么。不要写内部推理，不要为进度说明单独发一轮。"
         "缺少商家或明细权限时用 clarify(detail)。"
-        f"本轮最多调用 {CALL_LIMIT} 次工具，包含结束调用。优先在三次回复内完成。"
+        f"本轮最多调用 {CALL_LIMIT} 次工具，包含结束调用。每次回复最多并列调用 20 项，按需使用。"
         "综合分析通常只需两次查询、两次关键计算及其展示，先完成核心图表和结论。"
         "不要额外重复查询每个分类，也无需逐行计算。"
         "追问时 previous 是已授权的历史问题、可直接复用的 dataset 和计算结果。"
@@ -235,7 +246,7 @@ class Session:
         if not config["configured"] or self.request.version != config.get("version"):
             raise LedgerError("模型配置已改变，请重新核对服务地址和权限")
         if self.started is not None and monotonic() - self.started >= TIME_LIMIT:
-            raise LedgerError("本轮分析已超过 3 分钟")
+            raise LedgerError(f"本轮分析已超过 {TIME_LIMIT} 秒")
         return config
 
     def preview(self, service):
@@ -264,11 +275,14 @@ class Session:
             payload = chat_payload(config, self.messages.copy(), self.definitions)
             self.sequence += 1
             self.phase = "running"
+            # Details belong to this browser response only, never the saved
+            # report, the next model message or a subsequent follow-up.
+            activity = {}
             try:
                 if len(encode(payload)) > MAX_CONTEXT:
                     self.phase = "error"
                     self.note = "分析内容过长，本次未发送，请缩短范围"
-                    return self.response(None)
+                    return self.response(None, activity)
                 remaining = TIME_LIMIT - (monotonic() - self.started)
                 answer = chat(
                     config,
@@ -277,7 +291,7 @@ class Session:
                     timeout=max(0.1, min(60, remaining)),
                 )
                 self.check(service)
-                self.accept(answer, service)
+                self.accept(answer, service, activity)
                 self.check(service)
             except LedgerError:
                 self.phase = "error"
@@ -285,9 +299,9 @@ class Session:
             except ValueError as exc:
                 self.phase = "error"
                 self.note = str(exc)
-            return self.response(payload)
+            return self.response(payload, activity)
 
-    def response(self, payload):
+    def response(self, payload, activity):
         report = None
         if self.phase == "ready" and not self.tools.layout.has_results:
             self.phase = "error"
@@ -295,6 +309,7 @@ class Session:
         if self.phase in {"ready", "error"} and self.tools.layout.has_results:
             book = self.tools.book
             turn = self.tools.layout.build(" · 补充：".join(self.questions), self.steps)
+            turn["elapsed_ms"] = elapsed_ms(self.started)
             report = {
                 "generated_at": datetime.now(UTC).isoformat(),
                 "revision": book.revision,
@@ -312,6 +327,7 @@ class Session:
             "sequence": self.sequence,
             "phase": self.phase,
             "steps": self.steps,
+            "activity": activity,
             "note": self.note,
             "request": payload,
             "limit": CALL_LIMIT,
@@ -328,7 +344,7 @@ class Session:
             return True
         return False
 
-    def accept(self, answer, service):
+    def accept(self, answer, service, activity):
         if not answer.tool_calls:
             if not self.tools.layout.blocks:
                 try:
@@ -348,9 +364,11 @@ class Session:
             return
         calls = []
         replies = []
+        first = len(self.steps)
         allowed = {tool["function"]["name"] for tool in self.definitions}
         for call in answer.tool_calls:
             self.check(service)
+            started = monotonic()
             name = call.function.name
             label = LABELS.get(name, "未知工具")
             try:
@@ -359,7 +377,7 @@ class Session:
                     raise ValueError("无效工具请求")
                 outcome = self.tools.dispatch(name, args)
                 # Some providers attach the final reply to the terminal call.
-                # Never surface intermediate text or replace an explicit layout.
+                # Never replace an explicit layout with accompanying text.
                 if (
                     name == "finish_report"
                     and len(answer.tool_calls) == 1
@@ -373,7 +391,10 @@ class Session:
             except (ValueError, ArithmeticError, RecursionError) as exc:
                 # Never forward raw validation errors, rejected calls or arbitrary text.
                 self.failures += 1
-                self.steps.append({"label": label, "ok": False})
+                step = {"label": label, "ok": False, "duration_ms": elapsed_ms(started)}
+                if name == "finish_answer":
+                    step["reason"] = exc.reason if isinstance(exc, AnswerIssue) else "回答格式有误"
+                self.steps.append(step)
                 if name == "finish_answer" and self.recover_answer(exc):
                     return
                 self.messages.append(
@@ -389,10 +410,15 @@ class Session:
                     }
                 )
             else:
-                self.steps.append({"label": label, "ok": True})
+                self.steps.append({"label": label, "ok": True, "duration_ms": elapsed_ms(started)})
                 self.phase, self.note = outcome.phase, outcome.note
                 if self.phase != "running":
                     break
+                activity[len(self.steps) - 1] = {
+                    "name": name,
+                    "arguments": args,
+                    "result": outcome.data,
+                }
                 # Rebuild each pair. Provider IDs and raw, possibly ambiguous
                 # argument strings are untrusted text and have no ledger meaning.
                 key = opaque("call_")
@@ -412,7 +438,7 @@ class Session:
                 break
             if len(self.steps) >= CALL_LIMIT:
                 self.note = f"本轮已达 {CALL_LIMIT} 次工具调用上限。"
-                if self.tools.layout.blocks:
+                if self.tools.layout.has_results:
                     self.phase = "ready"
                     self.tools.layout.warnings.append(
                         self.note + "仅展示已生成的内容，可以继续追问。"
@@ -422,5 +448,8 @@ class Session:
                     self.note += "请缩小范围或简化问题重试。"
                 break
         if calls and self.phase == "running":
+            if answer.content and len(activity) == len(answer.tool_calls):
+                if message := self.tools.layout.progress_text(answer.content):
+                    activity[first]["message"] = message
             self.messages.append({"role": "assistant", "content": None, "tool_calls": calls})
             self.messages.extend(replies)

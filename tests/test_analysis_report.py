@@ -122,7 +122,14 @@ def test_top_merchant_is_not_the_growth_leader(ledger):
     tools.dispatch("list_accounts", {})
     source = tools.dispatch("get_statistics", {"group": "merchant", "account": "Expenses:Food"})
     for op in ("share", "contribution"):
-        tools.dispatch("calculate", {"dataset": source.data["id"], "operation": op})
+        result = tools.dispatch("calculate", {"dataset": source.data["id"], "operation": op})
+        if op == "share":
+            with pytest.raises(ValueError, match="代号"):
+                tools.layout.answer_directly(f"增幅为{result.data['value']}。")
+        else:
+            growth = result.data["changes"][1]["growth"]
+            with pytest.raises(ValueError, match="代号"):
+                tools.layout.answer_directly(f"占比为{growth}。")
     with pytest.raises(ValueError, match="增量排名"):
         tools.dispatch("finish_answer", {"text": "这家的支出增量在餐饮商户中排第一。"})
     assert tools.dispatch("finish_answer", {"text": "这家商户占比最高。"}).phase == "ready"
@@ -212,10 +219,141 @@ def test_merchant_share_has_local_amount_and_deduplicated_total(ledger, monkeypa
         assert [f["operation"] for f in facts] == ["share", "sum"]
         assert facts[1]["value"] == "9354.70"
     assert facts[0]["top_amount"] == "8826.90" and facts[0]["value"] == "94.36"
-    assert facts[0]["labels"][0].startswith("商家_")
+    if table:
+        assert facts[0]["labels"][0].startswith("商家_")
+    else:
+        assert facts[0]["labels"] == ["南巷食堂"]
+        assert "南巷食堂" in turn["answer"] and "94.36%" in turn["answer"]
     assert run(client, follow(client, data, first, "给个建议").json())["phase"] == "ready"
     for marker in ("8826.90", "94.36", "9354.70", "南巷食堂", "top_amount"):
         assert marker not in str(calls)
+
+
+def test_protected_breakdown_reuses_only_templates_and_saves_local_text(ledger, monkeypatch):
+    populate(ledger)
+    client = TestClient(create_app(ledger.settings))
+    scope = PERIOD | {"hide_merchant": True, "hide_note": True}
+
+    def model(body, n):
+        last = json.loads(body["messages"][-1]["content"])
+        if n == 1:
+            return reply(
+                ("get_statistics", {"group": "merchant", "account": "Expenses", "month": "2026-08"})
+            )
+        if n == 2:
+            return reply(("calculate", {"operation": "share", "dataset": last["id"]}))
+        if n == 3:
+            assert len(last["breakdown"]) == 3
+            first, second = last["breakdown"][:2]
+            assert last["value"] == first["share"]
+            return reply(
+                (
+                    "finish_answer",
+                    {
+                        "text": (
+                            f"八月支出{last['total']}，{first['label']}花了¥{first['amount']}，"
+                            f"占{first['share']}%。{second['label']}花了{second['amount']}元，"
+                            f"占{second['share']}。"
+                        )
+                    },
+                )
+            )
+        prior = last["previous"][0]
+        first = prior["findings"][0]["breakdown"][0]
+        assert first["amount"] in prior["answer"] and first["label"] in prior["answer"]
+        return reply(text=f"{first['label']}的占比是{first['share']}。")
+
+    data, preview, calls = setup_run(client, monkeypatch, model, scope, "八月各商家支出分布")
+    first = run(client, preview)
+    assert first["phase"] == "ready"
+    assert first["report"]["turns"][0]["answer"] == (
+        "八月支出2035.80 CNY，南巷食堂花了¥1457.75，占71.61%。晴空商城花了510.05元，占25.05%。"
+    )
+    child = follow(client, data, first, "首位占比呢？").json()
+    client.post("/api/ai/analysis/cancel", json={"ticket": first["ticket"]})
+    second = run(client, child)
+    assert second["report"]["turns"][1]["answer"] == "南巷食堂的占比是71.61%。"
+    assert not any(
+        word in str(calls)
+        for word in (
+            "南巷食堂",
+            "晴空商城",
+            "工作餐",
+            "1457.75",
+            "2035.80",
+            "510.05",
+            "71.61",
+            "25.05",
+        )
+    )
+    saved = client.post(
+        "/api/ai/analysis/save", json={"ticket": second["ticket"], "title": "分布"}
+    ).json()
+    history = client.get("/api/ai/analysis/history/" + saved["id"]).json()["report"]
+    assert history == second["report"] and "商家_" not in str(history)
+    assert "{{m_" not in str(history) and "{{p_" not in str(history)
+
+
+def test_local_breakdown_only_uses_complete_matching_queries(ledger):
+    from beancount_ui.analysis.queries import Book
+    from beancount_ui.analysis.scope import Scope
+    from beancount_ui.analysis.tools import Tools
+
+    with (ledger.settings.ledger_dir / "txs/2026/08.bean").open("a", encoding="utf-8") as out:
+        for i in range(1, 7):
+            out.write(f'\n2026-08-01 * "Store{i}" "meal"\n  Expenses:Food {i} CNY\n  Assets:Cash\n')
+    book = Book(ledger, Scope(**PERIOD, hide_merchant=True))
+    for case in ("normal", "truncated", "other_month", "ambiguous"):
+        tools = Tools(book, "总结八月的支出分布")
+        query = {"account": "Expenses", "month": "2026-09" if case == "other_month" else "2026-08"}
+        source = tools.dispatch("get_statistics", query | {"group": "merchant"}).data
+        if case == "truncated":
+            tools.layout.datasets[source["id"]].truncated = True
+        if case == "ambiguous":
+            tools.dispatch("get_statistics", query | {"group": "account"})
+        tools.layout.answer_directly("请核对分组。")
+        turn = tools.layout.build("总结八月的支出分布", [])
+        if case == "normal":
+            assert "合计 21 CNY" in turn["answer"] and "28.57%" in turn["answer"]
+            assert "Store6" in turn["answer"] and "Store1" not in turn["answer"]
+            assert turn["answer"].count("•") == 5
+            context = str(tools.context(turn))
+            assert "Store" not in context and "28.57" not in context
+        else:
+            assert turn["answer"] == "请核对分组。" and not turn["facts"]
+
+
+@pytest.mark.parametrize("inline", [False, True])
+def test_contribution_is_a_change_not_a_total_or_growth_rate(ledger, monkeypatch, inline):
+    populate(ledger)
+    client = TestClient(create_app(ledger.settings))
+
+    def model(body, n):
+        if n == 1:
+            return reply(("list_accounts", {}))
+        if n == 2:
+            return reply(("get_statistics", {"group": "merchant", "account": "Expenses:Food"}))
+        last = json.loads(body["messages"][-1]["content"])
+        if n == 3:
+            return reply(("calculate", {"operation": "contribution", "dataset": last["id"]}))
+        first, second = last["changes"]
+        assert first["label"] == last["labels"][0] and "growth" not in first
+        assert first["contribution"].startswith("{{p_") and last["value"].startswith("{{m_")
+        text = f"{first['label']}和{second['label']}是增长来源。"
+        if inline:
+            text += (
+                f"总增量{last['value']}，{first['label']}增加{first['difference']}，"
+                f"贡献{first['contribution']}，{second['label']}增幅{second['growth']}。"
+            )
+        return reply(text=text)
+
+    scope = PERIOD | {"hide_merchant": True, "hide_note": True}
+    _, preview, calls = setup_run(client, monkeypatch, model, scope, "餐饮增长主要来自哪些商家？")
+    turn = run(client, preview)["report"]["turns"][0]
+    for word in ("松果烘焙", "南巷食堂", "769.90", "502.30", "65.24%"):
+        assert word in turn["answer"] and word not in str(calls)
+    assert ("20.90%" if inline else "267.60") in turn["answer"]
+    assert "商家_" not in str(turn)
 
 
 def test_six_month_report_and_followup_match_bql_and_statistics(ledger, monkeypatch):

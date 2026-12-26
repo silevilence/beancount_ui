@@ -8,7 +8,9 @@ import {
   LocalDetails,
 } from "./LocalCalculation";
 import { Dialog, Icon } from "./shared";
+import { Progress } from "./Progress";
 import {
+  calculations,
   fields,
   halfYear,
   labelText,
@@ -26,27 +28,6 @@ import {
 } from "./types";
 import "./paper.css";
 
-const calculations: Record<string, string> = {
-  sum: "合计",
-  mean: "平均值",
-  max: "最高值",
-  min: "最低值",
-  median: "中位数",
-  stddev: "总体标准差",
-  difference: "首末差额",
-  share: "最高占比",
-  growth: "首末增幅",
-  mom: "月环比",
-  yoy: "月同比",
-  rank: "排行",
-  trend: "趋势",
-  recurring: "周期记录",
-  anomaly: "异常核对",
-  contribution: "增长来源",
-  compare: "首末对比",
-  concentration: "集中度",
-  volatility: "波动",
-};
 const rules: Record<string, string> = {
   anomaly:
     "至少四个时段。偏离中位数超过三倍中位绝对偏差，且超过中位数绝对值的 30%，才标为待核对。",
@@ -582,6 +563,7 @@ export function ReportPaper({
               追问 {i} · {turn.question}
             </h3>
           )}
+          {includeAnswers && <Progress steps={turn.steps} turn={turn} />}
           {!turn.answer &&
             turn.warnings.map((w) => (
               <Notice key={w} tone="warn">

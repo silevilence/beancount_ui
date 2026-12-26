@@ -5,6 +5,7 @@ import pytest
 from beancount_ui.analysis.privacy import Visibility
 from beancount_ui.analysis.queries import Book, Query
 from beancount_ui.analysis.scope import Scope
+from beancount_ui.analysis.tools import Tools
 
 
 def book_with_amounts(ledger, **flags):
@@ -57,6 +58,36 @@ def test_random_reference_collision_never_rebinds_a_slot(ledger, monkeypatch):
     second = view.number("a", 1, "expenses", "9.90", "CNY")
     assert first != second
     assert view.resolve(first).value == "1.10" and view.resolve(second).value == "9.90"
+
+
+def test_inline_references_cannot_cross_an_analysis_or_change_fields(ledger):
+    from beancount_ui.analysis.answers import AnswerIssue
+
+    book = book_with_amounts(ledger, hide_merchant=True)
+    tools = Tools(book)
+    row = tools.dispatch("get_statistics", {"group": "merchant", "account": "Expenses"}).data[
+        "rows"
+    ][0]
+    alias = row["label"]
+    token = row["expenses"]
+    for text in (alias, token):
+        with pytest.raises(AnswerIssue):
+            Tools(book).layout.answer_directly(text)
+    other = tools.view.name("merchant", "Other")
+    for draft in (
+        f"{other}支出{token}。",
+        f"{alias}收入{token}。",
+        f"{alias}支出占比{token}。",
+        f"{alias}支出{token} USD。",
+        f"{alias}支出{token}，另有{{{{m_bad}}}}。",
+    ):
+        with pytest.raises(AnswerIssue):
+            tools.layout.answer_directly(draft)
+    tools.layout.answer_directly(f"{alias}支出{token}，合计{token}。")
+    turn = tools.layout.build("查商家", [])
+    assert "街角 ７７８９.８９ 元" in turn["answer"] and turn["answer"].count("7789.89") == 2
+    context = str(tools.context(turn))
+    assert "街角" not in context and "7789.89" not in context and token in context
 
 
 def test_hidden_fields_stay_hidden_with_amount_disclosure(ledger):

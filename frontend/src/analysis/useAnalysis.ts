@@ -4,6 +4,7 @@ import {
   defaultScope,
   duration,
   prefix,
+  type Activity,
   type Options,
   type Scope,
   type Preview,
@@ -26,11 +27,33 @@ function release(ticket?: string) {
   if (ticket) void post(prefix + "/cancel", { ticket }).catch(() => {}); // server also expires idle sessions
 }
 
+const skipKey = "beancount-ui.analysis.skip-preview";
+function skippedVersion() {
+  try {
+    return localStorage.getItem(skipKey);
+  } catch {
+    return null;
+  }
+}
+
 export function useAnalysis(onDone: (direct: boolean) => void) {
   const [options, setOptions] = useState<Options>();
   const [scope, setScope] = useState<Scope>();
   const [question, setQuestion] = useState("");
   const [preview, setPreview] = useState<Preview>();
+  const [skipFor, setSkipFor] = useState(skippedVersion);
+  const autoPreview =
+    !options?.model.version || skipFor !== options.model.version;
+  function setAutoPreview(enabled: boolean) {
+    const version = enabled ? null : options?.model.version || null;
+    setSkipFor(version);
+    try {
+      if (version) localStorage.setItem(skipKey, version);
+      else localStorage.removeItem(skipKey);
+    } catch {
+      // Private browsing can restrict storage. Still honor this page's choice.
+    }
+  }
   const [busy, setBusy] = useState<"loading" | "preview" | "running" | null>(
     "loading",
   );
@@ -42,6 +65,7 @@ export function useAnalysis(onDone: (direct: boolean) => void) {
   const [sent, setSent] = useState("");
   const [clarifying, setClarifying] = useState(false);
   const [steps, setSteps] = useState<Step[]>([]);
+  const [activity, setActivity] = useState<Activity[]>([]);
   const [requests, setRequests] = useState<Payload[]>([]);
   const current = useRef<AbortController | null>(null);
   const ticket = useRef<string | undefined>(undefined);
@@ -72,6 +96,7 @@ export function useAnalysis(onDone: (direct: boolean) => void) {
     setClarifying(false);
     setRequests([]);
     setSteps([]);
+    setActivity([]);
     setPreview(undefined);
     setScope(next || (options && defaultScope(options)));
     if (!next) setQuestion("");
@@ -111,6 +136,7 @@ export function useAnalysis(onDone: (direct: boolean) => void) {
     options: Options | undefined,
     scope: Scope | undefined,
     question: string,
+    sendNow = false,
   ) {
     if (
       !question.trim() ||
@@ -125,6 +151,7 @@ export function useAnalysis(onDone: (direct: boolean) => void) {
     setBusy("preview");
     setError("");
     setNotice("");
+    let prepared: Preview;
     try {
       const data = await send<Preview>(
         "/preview",
@@ -142,18 +169,24 @@ export function useAnalysis(onDone: (direct: boolean) => void) {
       }
       active.current = data.ticket;
       setPreview(data);
+      prepared = data;
     } catch (e) {
       if (!task.signal.aborted) setError(reasonOf(e));
+      return;
     } finally {
       if (!task.signal.aborted) {
         current.current = null;
         setBusy(null);
       }
     }
+    if (sendNow) await execute(prepared);
   }
 
   function prepare() {
     return prepareFor(options, scope, question);
+  }
+  function submit() {
+    return prepareFor(options, scope, question, !autoPreview);
   }
   async function restart(initial: string) {
     reset();
@@ -182,12 +215,18 @@ export function useAnalysis(onDone: (direct: boolean) => void) {
     setNotice(message);
   }
 
-  async function confirm() {
-    if (!preview || current.current || !active.current) return;
+  async function execute(preview: Preview) {
+    if (current.current || active.current !== preview.ticket) return;
     const task = new AbortController();
     current.current = task;
     setBusy("running");
     setSteps([]);
+    // Each step only returns new details. Keep completed turns in memory
+    // separately from the report so follow-ups and saves never replay them.
+    const turn = partial ? 0 : report?.turns.length || 0;
+    const previous = activity.slice(0, turn);
+    let currentActivity: Activity = {};
+    setActivity([...previous, currentActivity]);
     setSent(question.trim());
     setClarifying(false);
     timeout.current = window.setTimeout(
@@ -207,6 +246,13 @@ export function useAnalysis(onDone: (direct: boolean) => void) {
           throw new Error("分析步骤不匹配，请重试");
         sequence = next.sequence;
         setSteps(next.steps);
+        if (next.activity) {
+          currentActivity = { ...currentActivity };
+          for (const [index, detail] of Object.entries(next.activity)) {
+            currentActivity[Number(index)] = { ...detail, batch: sequence };
+          }
+          setActivity([...previous, currentActivity]);
+        }
         const request = next.request;
         if (request) setRequests((prev) => [...prev, request]);
         if (next.phase === "running") continue;
@@ -268,12 +314,16 @@ export function useAnalysis(onDone: (direct: boolean) => void) {
     sent,
     clarifying,
     steps,
+    activity,
     requests,
     load,
     prepare,
+    submit,
+    autoPreview,
+    setAutoPreview,
     closePreview,
     stop,
-    confirm,
+    confirm: () => preview && execute(preview),
     reset,
   };
 }

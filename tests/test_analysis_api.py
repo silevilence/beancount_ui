@@ -69,7 +69,7 @@ def step(client, state):
 
 
 def run(client, state):
-    for _ in range(22):
+    for _ in range(state["limit"] + 3):
         response = step(client, state)
         assert response.status_code == 200, response.text
         state = response.json()
@@ -189,7 +189,8 @@ def test_stop_at_call_limit_and_ask_for_clarification(client, monkeypatch):
         client, monkeypatch, lambda *_: reply(*[("get_ledger_info", {})] * 11)
     )
     result = run(client, state)
-    assert len(result["steps"]) == 20 and len(calls) == 2 and result["phase"] == "error"
+    assert len(result["steps"]) == state["limit"] == 48
+    assert len(calls) == 5 and result["phase"] == "error"
     _, state, _ = setup_run(
         client, monkeypatch, lambda *_: reply(("clarify", {"topic": "account"}))
     )
@@ -201,13 +202,36 @@ def test_stops_after_deadline_and_no_fallback_to_text(client, monkeypatch):
     clock = [1]
     monkeypatch.setattr("beancount_ui.analysis.session.monotonic", lambda: clock[0])
     _, state, calls = setup_run(client, monkeypatch, lambda *_: reply(("get_ledger_info", {})))
+    assert state["time_limit"] == 300
     state = step(client, state).json()
-    clock[0] = 185
+    clock[0] = 302
     assert step(client, state).status_code == 409
     assert len(calls) == 1
     _, state, _ = setup_run(client, monkeypatch, lambda *_: reply(text="虚构支出 5000 元"))
     result = run(client, state)
     assert result["phase"] == "error" and "5000" not in str(result)
+
+
+def test_long_analysis_can_finish_chart_after_twenty_tools(client, monkeypatch):
+    def model(body, n):
+        if n == 1:
+            return reply(("get_statistics", {"group": "month"}))
+        key = json.loads(body["messages"][3]["content"])["id"]
+        if n == 2:
+            return reply(
+                *[
+                    ("calculate", {"dataset": key, "operation": op, "field": field})
+                    for field in ("income", "expenses", "net")
+                    for op in ("sum", "max", "min", "mean", "compare", "difference", "growth")
+                ][:20]
+            )
+        return reply(("add_chart", {"dataset": key, "chart": "line"}), ("finish_report", {}))
+
+    _, preview, calls = setup_run(client, monkeypatch, model)
+    state = run(client, preview)
+    assert len(state["steps"]) == 23 and state["phase"] == "ready"
+    assert state["report"]["turns"][0]["blocks"][0]["kind"] == "line"
+    assert len(calls) == 3 and "25.50" not in str(calls)
 
 
 def test_no_model_for_invalid_scope_or_preview(client, monkeypatch):
@@ -368,6 +392,94 @@ def test_followup_text_beside_finish_without_layout_does_not_create_table(
     assert "中间消息" not in str(state) and "中间消息" not in str(calls)
 
 
+def test_process_is_local_per_response_and_saved_only_as_timed_steps(client, monkeypatch):
+    clock = [10.0]
+    monkeypatch.setattr("beancount_ui.analysis.session.monotonic", lambda: clock[0])
+    progress = "我先核对商家和支出科目。"
+
+    def model(body, n):
+        clock[0] += 1.25
+        if n == 1:
+            response = reply(
+                ("list_accounts", {}),
+                ("get_statistics", {"group": "merchant", "account": "Expenses"}),
+                text=progress,
+            ).json()
+            response["choices"][0]["message"]["reasoning_content"] = "私有推理"
+            return httpx.Response(200, json=response)
+        if n == 2:
+            dataset = json.loads(body["messages"][-1]["content"])
+            row = dataset["rows"][0]
+            return reply(
+                ("calculate", {"dataset": dataset["id"], "operation": "share"}),
+                text=f"正在核对{row['label']}的支出{row['expenses']}和占比。",
+            )
+        if n == 3:
+            return reply(("finish_answer", {"text": "可按商家核对。"}), text="重复草稿")
+        return reply(text="留意月度变化。")
+
+    data, preview, calls = setup_run(
+        client, monkeypatch, model, SCOPE | {"mode": "deep", "hide_merchant": True}
+    )
+    clock[0] += 30  # Time spent reviewing the preview is not analysis time.
+    first = step(client, preview).json()
+    details = first["activity"]
+    assert details["0"]["message"] == progress
+    assert details["1"]["name"] == "get_statistics"
+    assert details["1"]["arguments"] == {"group": "merchant", "account": "Expenses"}
+    assert "私有推理" not in str(first) and MODEL["api_key"] not in str(first)
+    assert "街角食堂" not in str(details) and "25.50" not in str(details)
+    second = step(client, first).json()
+    assert details["1"]["result"] == json.loads(calls[1]["messages"][-1]["content"])
+    assert list(second["activity"]) == ["2"]
+    message = second["activity"]["2"]["message"]
+    assert "街角食堂" in message and "25.50 CNY" in message
+    assert "商家_" not in message and "{{" not in message
+    final = step(client, second).json()
+    assert not final["activity"] and "重复草稿" not in str(final)
+    turn = final["report"]["turns"][0]
+    assert turn["elapsed_ms"] == 3750 and len(turn["steps"]) == 4
+    assert all(s["duration_ms"] >= 0 for s in turn["steps"])
+    again = run(client, follow(client, data, final, "还有呢？").json())
+    assert again["report"]["turns"][1]["elapsed_ms"] == 1250
+    assert not again["report"]["turns"][1]["steps"]
+    saved = client.post(BASE + "/save", json={"ticket": again["ticket"], "title": "过程"}).json()
+    report = client.get(BASE + "/history/" + saved["id"]).json()["report"]
+    assert report["turns"][0] == turn
+    for private in (progress, message, "私有推理", "重复草稿", MODEL["api_key"]):
+        assert private not in str(report) and private not in str(calls)
+    assert "activity" not in str(report) and "arguments" not in str(report)
+    assert "街角食堂" not in str(calls) and "25.50" not in str(calls)
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["支出 987654.32 元", "错误商家_abcdefgh", "<think>内部说明</think>", "占比{{p_abcdefgh}}"],
+)
+def test_invalid_progress_does_not_block_or_leak_into_valid_tools(client, monkeypatch, text):
+    def model(body, n):
+        if n == 1:
+            return reply(("list_accounts", {}), text=text)
+        if n == 2:
+            return reply(
+                ("list_accounts", {"raw": "非法工具参数"}),
+                ("not_a_tool", {}),
+                text="不可显示的草稿",
+            )
+        return reply(text="先按科目对照。")
+
+    _, preview, calls = setup_run(client, monkeypatch, model)
+    first = step(client, preview).json()
+    assert first["activity"]["0"]["result"]["accounts"]
+    assert "message" not in first["activity"]["0"] and text not in str(first)
+    second = step(client, first).json()
+    assert not second["activity"] and not second["steps"][-1]["ok"]
+    final = run(client, second)
+    assert final["phase"] == "ready"
+    for content in (text, "非法工具参数", "不可显示的草稿", "not_a_tool"):
+        assert content not in str([second, final, calls])
+
+
 def test_direct_answer_retries_without_unverified_figures(client, monkeypatch):
     def model(body, n):
         if n == 1:
@@ -382,6 +494,60 @@ def test_direct_answer_retries_without_unverified_figures(client, monkeypatch):
     assert "试记 7 天" in state["report"]["turns"][0]["answer"]
     for secret in ("12345.67", "m_fake", "消费翻倍"):
         assert secret not in str(calls) and secret not in str(state)
+
+
+@pytest.mark.parametrize("detail", ["merchant", "value", "omitted"])
+def test_inline_local_answer(client, monkeypatch, detail):
+    def model(body, n):
+        if n == 1:
+            return reply(
+                ("get_statistics", {"group": "merchant", "month": "2026-09", "account": "Expenses"})
+            )
+        result = json.loads(body["messages"][-1]["content"])
+        if n == 2:
+            row = result["rows"][0]
+            if detail == "merchant":
+                return reply(text=f"主要商家是{row['label']}。")
+            if detail == "value":
+                return reply(text=f"这家支出{row['expenses']}元。")
+            return reply(("calculate", {"dataset": result["id"], "operation": "share"}))
+        return reply(text="主要支出见下方计算结果。")
+
+    scope = SCOPE | {"mode": "deep", "hide_merchant": True, "hide_note": True}
+    _, preview, calls = setup_run(client, monkeypatch, model, scope, "九月支出分布")
+    turn = run(client, preview)["report"]["turns"][0]
+    assert "街角食堂" not in str(calls) and "25.50" not in str(calls)
+    if detail == "merchant":
+        assert turn["answer"].startswith("主要商家是街角食堂。")
+    elif detail == "value":
+        assert turn["answer"].startswith("这家支出25.50元。")
+    assert "25.50" in turn["answer"] and "100.00%" in turn["answer"]
+    assert "商家_" not in turn["answer"]
+
+
+@pytest.mark.parametrize("invalid", ["商家_zzzzzzzz", "{{m_zzzzzzzz}}", "wrong_unit", "raw"])
+def test_unknown_or_mixed_references_are_not_displayed_or_replayed(client, monkeypatch, invalid):
+    def model(body, n):
+        if n == 1:
+            return reply(("get_statistics", {"group": "merchant", "account": "Expenses"}))
+        row = json.loads(body["messages"][3]["content"])["rows"][0]
+        if n == 2:
+            text = {
+                "wrong_unit": row["expenses"] + "%",
+                "raw": row["expenses"] + "另有123456.78元",
+            }.get(invalid, invalid)
+            return reply(("finish_answer", {"text": text}))
+        return reply(("finish_answer", {"text": f"{row['label']}支出{row['expenses']}元。"}))
+
+    scope = SCOPE | {"mode": "deep", "hide_merchant": True, "hide_note": True}
+    _, preview, calls = setup_run(client, monkeypatch, model, scope)
+    state = run(client, preview)
+    assert state["phase"] == "ready" and len(calls) == 3
+    assert state["report"]["turns"][0]["answer"] == "街角食堂支出25.50元。"
+    assert state["steps"][1]["reason"] == (
+        "回答含未经核验的数字" if invalid == "raw" else "数值或名称代号无效"
+    )
+    assert not any(x in str(calls) for x in ("123456.78", "zzzzzzzz", "25.50", "街角食堂"))
 
 
 def test_protected_month_answer_keeps_verified_facts_local(client, monkeypatch):

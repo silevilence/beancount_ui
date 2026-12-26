@@ -1,19 +1,17 @@
 import { Fragment, useEffect, useRef, useState } from "react";
 import { Notice, Segmented } from "../ui";
 import { Icon } from "./shared";
-import { PreviewDialog, Records, SettingsDialog } from "./Privacy";
 import {
-  guardName,
-  duration,
-  interval,
-  modeName,
-  groups,
-  type ReportTurn,
-  type Step,
-  type Archive,
-} from "./types";
+  PreviewDialog,
+  PreviewSwitch,
+  PrivacyControls,
+  Records,
+  SettingsDialog,
+} from "./Privacy";
+import { duration, interval, type Scope, type Archive } from "./types";
 import { ArchiveView, SaveDialog, HistoryDialog } from "./History";
 import { useAnalysis } from "./useAnalysis";
+import { Progress } from "./Progress";
 import { DirectAnswer, ReportPaper, summary } from "./ReportPaper";
 import "./analysis.css";
 
@@ -22,73 +20,6 @@ const prompts = [
   "月度收支和结余有什么变化？",
   "分析支出构成，给出节省开支的建议",
 ];
-function Progress({
-  steps,
-  busy,
-  finished,
-  turn,
-}: {
-  steps: Step[];
-  busy: boolean;
-  finished: boolean;
-  turn?: ReportTurn;
-}) {
-  const compact =
-    !!turn &&
-    !turn.answer &&
-    steps.length > 5 &&
-    steps.every((step) => step.ok) &&
-    !turn.empty;
-  const overview: string[] = [];
-  if (compact) {
-    const kinds = Array.from(
-      new Set(Object.values(turn.sources).map((d) => groups[d.spec.group])),
-    );
-    const charts = turn.blocks.filter((b) => "field" in b);
-    const facts = turn.blocks.filter((b) => b.kind === "section");
-    overview.push("整理" + kinds.join("、") + "数据");
-    if (facts.length) overview.push("核对 " + facts.length + " 项计算结果");
-    if (charts.length) overview.push("生成 " + charts.length + " 张图表");
-    overview.push("汇总报告与数据来源");
-  }
-  return (
-    <div className="ar-steps">
-      <details open={!compact && !turn?.answer}>
-        <summary>
-          <Icon name="spark" />
-          {busy ? "正在分析" : finished ? "分析完成" : "执行记录"}
-          <small>{steps.length} 个步骤</small>
-          <Icon name="down" />
-        </summary>
-        <ol>
-          {steps.map((step, i) => (
-            <li key={i}>
-              <Icon name={step.ok ? "check" : "warn"} />
-              {step.label}
-              {!step.ok && " · 已拒绝"}
-            </li>
-          ))}
-          {busy && (
-            <li>
-              <Icon name="dots" />
-              等待模型响应…
-            </li>
-          )}
-        </ol>
-      </details>
-      {compact && (
-        <ol className="ar-brief">
-          {overview.map((label) => (
-            <li key={label}>
-              <Icon name="check" />
-              {label}
-            </li>
-          ))}
-        </ol>
-      )}
-    </div>
-  );
-}
 export default function AnalysisPage({
   onModel,
   revision,
@@ -101,6 +32,7 @@ export default function AnalysisPage({
     "settings" | "requests" | "save" | "history"
   >();
   const [archive, setArchive] = useState<Archive>();
+  const [pendingScope, setPendingScope] = useState<Scope>();
   const state = useAnalysis((direct) => setMode(direct ? "chat" : "report"));
   const {
     options,
@@ -120,7 +52,7 @@ export default function AnalysisPage({
   const paper = useRef<HTMLDivElement>(null);
   const ready = !!options?.model.configured && !!scope?.currency;
   const running = busy === "running";
-  const submit = ready && !busy && !!question.trim();
+  const submit = ready && !busy && !pendingScope && !!question.trim();
   const finished = !!report && !state.partial;
   const chatOnly = !!report && report.turns.every((t) => t.answer);
   const direct = !!report?.turns.at(-1)?.answer;
@@ -140,12 +72,19 @@ export default function AnalysisPage({
   useEffect(() => {
     const el = thread.current;
     if (!el) return;
+    if (
+      state.sent &&
+      !error &&
+      !notice &&
+      el.querySelector(":scope > .ar-steps > details[open] .ar-tool[open]")
+    )
+      return;
     const answer =
       direct &&
       !state.sent &&
       !notice &&
       !error &&
-      el.querySelector<HTMLElement>(".ar-answer:last-of-type");
+      el.querySelector<HTMLElement>(".ar-response:last-of-type");
     el.scrollTop = answer
       ? el.scrollTop +
         answer.getBoundingClientRect().top -
@@ -173,11 +112,33 @@ export default function AnalysisPage({
     input.current?.focus();
   }
   function start() {
+    setPendingScope(undefined);
     setArchive(undefined);
     state.reset();
     if (!options) void state.load();
     setMode("chat");
     input.current?.focus();
+  }
+  function applyScope(next: Scope) {
+    setPendingScope(undefined);
+    state.reset(next);
+    setMode("chat");
+  }
+  function changePrivacy(patch: Partial<Scope>) {
+    if (!scope || busy) return;
+    const next = { ...(pendingScope || scope), ...patch, share_amounts: false };
+    if (
+      next.mode === scope.mode &&
+      next.protect === scope.protect &&
+      next.hide_merchant === scope.hide_merchant &&
+      next.hide_note === scope.hide_note
+    ) {
+      setPendingScope(undefined);
+    } else if (!next.protect || (report && !state.saved) || state.clarifying) {
+      setPendingScope(next);
+    } else {
+      applyScope(next);
+    }
   }
 
   return (
@@ -223,6 +184,7 @@ export default function AnalysisPage({
           back={() => setArchive(undefined)}
           again={() => {
             setArchive(undefined);
+            setPendingScope(undefined);
             setMode("chat");
             void state.restart(archive.report.turns[0].question);
           }}
@@ -337,19 +299,18 @@ export default function AnalysisPage({
                   report.turns.map((turn, i) => (
                     <Fragment key={i}>
                       <div className="ar-bubble">{turn.question}</div>
-                      {!!turn.steps.length && (
+                      <div className="ar-response">
                         <Progress
                           steps={turn.steps}
-                          busy={false}
-                          finished
                           turn={turn}
+                          activity={state.activity[i]}
                         />
-                      )}
-                      {turn.answer ? (
-                        <DirectAnswer turn={turn} />
-                      ) : (
-                        <p>{summary(turn)}</p>
-                      )}
+                        {turn.answer ? (
+                          <DirectAnswer turn={turn} />
+                        ) : (
+                          <p>{summary(turn)}</p>
+                        )}
+                      </div>
                     </Fragment>
                   ))}
                 {finished && !chatOnly && (
@@ -364,7 +325,11 @@ export default function AnalysisPage({
                 {state.sent && (
                   <>
                     <div className="ar-bubble">{state.sent}</div>
-                    <Progress steps={steps} busy={running} finished={false} />
+                    <Progress
+                      steps={steps}
+                      busy={running}
+                      activity={state.activity.at(-1)}
+                    />
                   </>
                 )}
                 {notice && <Notice>{notice}</Notice>}
@@ -385,20 +350,24 @@ export default function AnalysisPage({
                 )}
               </div>
               <div className="ar-compose">
-                {!busy && ready && !state.clarifying && !question && (
-                  <div className="ar-prompts">
-                    {suggestions.map((p) => (
-                      <button
-                        className="ar-quiet"
-                        key={p}
-                        onClick={() => fill(p)}
-                      >
-                        {p}
-                        <Icon name="arrow" />
-                      </button>
-                    ))}
-                  </div>
-                )}
+                {!busy &&
+                  ready &&
+                  !state.clarifying &&
+                  !question &&
+                  !pendingScope && (
+                    <div className="ar-prompts">
+                      {suggestions.map((p) => (
+                        <button
+                          className="ar-quiet"
+                          key={p}
+                          onClick={() => fill(p)}
+                        >
+                          {p}
+                          <Icon name="arrow" />
+                        </button>
+                      ))}
+                    </div>
+                  )}
                 {running && preview ? (
                   <div className="ar-running" role="status">
                     <p>
@@ -415,7 +384,7 @@ export default function AnalysisPage({
                     <form
                       onSubmit={(e) => {
                         e.preventDefault();
-                        if (submit) void state.prepare();
+                        if (submit) void state.submit();
                       }}
                     >
                       <textarea
@@ -446,37 +415,68 @@ export default function AnalysisPage({
                         }
                         rows={2}
                       />
-                      <div className="ar-row">
-                        <button
-                          type="button"
-                          className="ar-quiet"
+                      <div
+                        className="ar-tools"
+                        data-mode={(pendingScope || scope).mode}
+                      >
+                        <PrivacyControls
+                          compact
                           disabled={!!busy}
-                          onClick={edit}
-                        >
-                          {modeName(scope)}
-                          <Icon name="down" />
-                        </button>
+                          scope={pendingScope || scope}
+                          change={changePrivacy}
+                        />
                         <button
                           disabled={!submit}
                           aria-label="发送问题"
-                          title="预览并发送"
+                          title={state.autoPreview ? "预览并发送" : "直接发送"}
                           className="ar-send"
                         >
                           <Icon name="up" />
                         </button>
                       </div>
                     </form>
+                    {pendingScope && (
+                      <div className="ar-change-scope">
+                        <div role="status">
+                          {(report || state.clarifying) &&
+                            "切换后将开始新分析，未保存的对话会移除。"}
+                          {!pendingScope.protect && (
+                            <span className="ar-red">
+                              将向 {options.model.model}{" "}
+                              发送问题中的数字、真实金额和精确比例
+                              {pendingScope.mode === "deep"
+                                ? "，包括单笔收支"
+                                : ""}
+                              。
+                            </span>
+                          )}
+                        </div>
+                        <button
+                          className="ar-quiet"
+                          onClick={() => setPendingScope(undefined)}
+                        >
+                          取消
+                        </button>
+                        <button
+                          onClick={() =>
+                            applyScope({
+                              ...pendingScope,
+                              share_amounts: !pendingScope.protect,
+                            })
+                          }
+                        >
+                          {pendingScope.protect
+                            ? "切换并新建"
+                            : "允许发送真实金额"}
+                        </button>
+                      </div>
+                    )}
                     <div className="ar-row ar-foot">
-                      <button
+                      <PreviewSwitch
+                        checked={state.autoPreview}
+                        change={state.setAutoPreview}
                         disabled={!!busy}
-                        className={
-                          "ar-quiet " + (scope.protect ? "ar-green" : "ar-red")
-                        }
-                        onClick={edit}
-                      >
-                        <Icon name={scope.protect ? "shield" : "warn"} />
-                        {guardName(scope)}
-                      </button>
+                      />
                       <button
                         disabled={!submit}
                         className="ar-quiet"
@@ -567,8 +567,7 @@ export default function AnalysisPage({
               hasReport={!!report}
               apply={(next) => {
                 close();
-                state.reset(next);
-                setMode("chat");
+                applyScope(next);
               }}
             />
           )}
@@ -577,6 +576,8 @@ export default function AnalysisPage({
               options={options}
               scope={scope}
               preview={preview}
+              autoPreview={state.autoPreview}
+              setAutoPreview={state.setAutoPreview}
               close={state.closePreview}
               confirm={state.confirm}
               adjust={() => {

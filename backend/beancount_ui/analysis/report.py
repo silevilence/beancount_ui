@@ -10,6 +10,7 @@ from ..statistics import totals
 from .answers import AnswerIssue, calendar_months, check_answer, check_evidence
 from .calculations import Finding
 from .evidence import ExclusionDetails, PurchaseDetails
+from .inline import distribution, resolve_answer, supplement
 from .privacy import Visibility
 from .queries import TIME, Dataset, Query
 
@@ -108,16 +109,20 @@ def source(view: Visibility, data: Dataset):
     }
 
 
-def local_finding(view: Visibility, finding: Finding):
+def local_finding(view: Visibility, finding: Finding, *, direct=False):
     item = asdict(finding)
+    item.pop("breakdown")
+    item.pop("total")
     if isinstance(finding.local, PurchaseDetails):
         item["local"].pop("changes")
+    if finding.top_amount is not None:
+        item["top_currency"] = view.scope.currency
+    if direct:
+        return item
     if isinstance(finding.local, ExclusionDetails) and view.scope.hide_merchant:
         receipt = finding.local.receipt
         if receipt:
             item["local"]["receipt"]["merchant"] = view.name("merchant", receipt.merchant)
-    if finding.top_amount is not None:
-        item["top_currency"] = view.scope.currency
     if finding.group == "merchant" and view.scope.hide_merchant:
         item["labels"] = [view.name("merchant", label) for label in finding.labels]
         item["fastest_growth"] = [view.name("merchant", label) for label in finding.fastest_growth]
@@ -131,7 +136,8 @@ class Layout:
         self.view = view
         self.question = question
         self.calendar = calendar_months(view.book.today)
-        self.answer = ""
+        self.answer_template = ""
+        self.display_answer = ""
         self.local_only = False
         self.datasets: dict[str, Dataset] = {}
         self.findings: dict[str, Finding] = {}
@@ -152,7 +158,7 @@ class Layout:
     @property
     def has_results(self):
         return bool(
-            self.answer
+            self.display_answer
             or self.blocks
             or self.datasets.keys() - self.prior
             or self.findings.keys() - self.prior
@@ -161,16 +167,30 @@ class Layout:
     def keep_local_results(self) -> bool:
         """Display completed analyses without accepting any rejected model text."""
         if self.blocks or not any(
-            f.id not in self.prior and f.local is not None for f in self.findings.values()
+            f.id not in self.prior and (f.local is not None or f.value is not None)
+            for f in self.findings.values()
         ):
             return False
         self.local_only = True
-        self.answer = "本轮 AI 解读未通过核验，仅显示本地计算。请核对所选范围和模拟条件。"
+        self.display_answer = "本轮 AI 解读未通过核验，仅显示本地计算。请核对所选范围和条件。"
         return True
 
+    def progress_text(self, text: str) -> str:
+        """Validate optional public commentary without committing an answer or new findings."""
+        text = text.strip()
+        if not text or len(text) > 4000 or "<" in text or ">" in text:
+            return ""
+        try:
+            checked, rendered, _ = resolve_answer(text, self.view)
+            check_evidence(checked, self.findings.values(), self.datasets, self.view, self.question)
+            # Formatting requirements for the final answer do not apply to progress.
+            check_answer(checked, "", self.calendar, False, False, self.view)
+        except AnswerIssue:
+            return ""
+        return rendered
+
     def answer_directly(self, text: str):
-        # Prose is an interpretation, never a source of monetary values. Render
-        # calculated figures separately so the model cannot relabel a token.
+        # Only the unrendered template may be used in follow-up requests.
         text = text.strip()
         if not text or len(text) > 4000:
             raise ValueError("直接回答需要简短正文")
@@ -189,9 +209,20 @@ class Layout:
             for f in current
         )
         has_share = any(f.top_amount is not None for f in current)
-        check_evidence(text, self.findings.values(), self.datasets, self.view, self.question)
+        checked, rendered, cited = resolve_answer(text, self.view)
+        extra = None
+        if not has_share and "{{p_" not in text:
+            extra = distribution(
+                self.view,
+                self.question,
+                [d for key, d in self.datasets.items() if key not in self.prior],
+            )
+            if extra and extra.top_amount is not None:
+                has_share = True
+                merchant_amount |= extra.group == "merchant"
+        check_evidence(checked, self.findings.values(), self.datasets, self.view, self.question)
         check_answer(
-            text,
+            checked,
             self.question,
             self.calendar,
             merchant_amount,
@@ -201,7 +232,12 @@ class Layout:
             if len(budgets) == 1
             else None,
         )
-        self.answer = text
+        self.answer_template = text
+        self.display_answer = rendered
+        if extra and extra.top_amount is not None:
+            self.findings[extra.id] = extra
+            current.append(extra)
+        self.display_answer += supplement(self.question, current, self.datasets, cited)
 
     def add(self, name, args):
         if name == "add_section":
@@ -239,7 +275,7 @@ class Layout:
     def build(self, question, steps):
         blocks = list(self.blocks)
         warnings = list(self.warnings)
-        if self.answer:
+        if self.display_answer:
             facts = []
             sums = set()
             for key, finding in self.findings.items():
@@ -253,16 +289,16 @@ class Layout:
                     if identity in sums:
                         continue
                     sums.add(identity)
-                fact = local_finding(self.view, finding)
+                fact = local_finding(self.view, finding, direct=True)
                 fact["rows"] = []
-                fact.update(local_conditions(self.view, data.spec))
+                fact.update(data.spec.model_dump())
                 facts.append(fact)
             if any(not step["ok"] and step["label"] != "直接回答" for step in steps):
                 warnings.append("部分查询或工具请求未通过校验，回答可能不完整。")
             return {
                 "question": question,
                 "steps": steps.copy(),
-                "answer": self.answer,
+                "answer": self.display_answer,
                 **({"local_only": True} if self.local_only else {}),
                 "facts": facts,
                 "blocks": [],

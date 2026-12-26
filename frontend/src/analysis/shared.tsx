@@ -23,6 +23,8 @@ const paths = {
   file: "M5 3h9l5 5v13H5ZM14 3v6h5M9 13h6M9 17h4",
   stop: "M5 5h14v14H5Z",
   dots: "M4 12h1m6 0h1m6 0h1",
+  terminal:
+    "M5 4h14q2 0 2 2v12q0 2-2 2H5q-2 0-2-2V6q0-2 2-2Z M7 9l3 3-3 3m6 0h4",
   rise: "m3 17 6-6 4 4 8-9m-7 0h7v7",
   warn: "M12 3 2 21h20z M12 10v4m0 3v.1",
 };

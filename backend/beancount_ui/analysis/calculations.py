@@ -59,13 +59,17 @@ class Finding:
     labels: list[str] = list_field(default_factory=list)
     fastest_growth: list[str] = list_field(default_factory=list)
     rows: list[dict] = list_field(default_factory=list)
+    total: str | None = None
+    breakdown: list[dict] = list_field(default_factory=list)
 
     # Browser-only evidence, never projected by visible().
     local: PurchaseDetails | BudgetDetails | ExclusionDetails | None = None
     scenario: str = ""  # Public preset chosen by the model, never a measured ratio.
 
     def visible(self, view: Visibility):
-        return {
+        labels = [view.label(self.group, s) for s in self.labels[:5]]
+        single = self.operation in {"min", "max", "share", "concentration"}
+        result = {
             "id": self.id,
             "dataset": self.dataset,
             "operation": self.operation,
@@ -73,15 +77,55 @@ class Finding:
             "field": self.field,
             "group": self.group,
             "observation": self.observation,
-            "labels": [view.label(self.group, s) for s in self.labels[:5]],
+            "labels": labels,
             "fastest_growth": [view.label(self.group, s) for s in self.fastest_growth[:5]],
             "value": (
-                view.number(self.id, 0, self.operation, self.value, self.unit)
+                view.number(
+                    self.id,
+                    0,
+                    self.operation,
+                    self.value,
+                    self.unit,
+                    labels[0] if single and labels else "",
+                )
                 if self.value is not None
                 else None
             ),
             "unit": "%" if self.unit == "%" else view.currency,
         }
+        if self.total is not None:
+            result["total"] = view.number(self.id, 0, "total", self.total, view.scope.currency)
+            result["breakdown"] = []
+            for i, row in enumerate(self.breakdown):
+                label = view.label(self.group, row["label"])
+                result["breakdown"].append(
+                    {
+                        "label": label,
+                        "amount": view.number(
+                            self.id, i, "amount", row["amount"], view.scope.currency, label
+                        ),
+                        "share": result["value"]
+                        if i == 0
+                        else view.number(self.id, i, "share", row["share"], "%", label),
+                    }
+                )
+        if self.operation == "contribution" and self.labels:
+            result["changes"] = []
+            for i, label in enumerate(labels):
+                row = self.rows[i]
+                change = {
+                    "label": label,
+                    "difference": view.number(
+                        self.id, i, "difference", row["difference"], self.unit, label
+                    ),
+                }
+                for field in ("growth", "contribution"):
+                    if row[field] is not None:
+                        change[field] = view.number(
+                            self.id, i, "change_" + field, row[field], "%", label
+                        )
+                result["changes"].append(change)
+        return result
 
 
 def rounded(value: Decimal):
@@ -240,6 +284,15 @@ def calculate(book: Book, source: Dataset, request: Calculation) -> Finding:
             result.labels = [labels[ordered[0]]]
             result.top_amount = format(max(values), "f")
             result.value = rate(max(values), total)
+            result.total = format(total, "f")
+            result.breakdown = [
+                {
+                    "label": labels[i],
+                    "amount": format(values[i], "f"),
+                    "share": rate(values[i], total),
+                }
+                for i in ordered[:5]
+            ]
             result.observation = "最高项占比"
             if op == "concentration":
                 result.observation = (

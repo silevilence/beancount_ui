@@ -121,7 +121,7 @@ def definitions(book: Book):
             "用 dataset 查询编号计算指定列。month 序列可选 trend、anomaly、growth（首末增幅）、"
             "mom、yoy；分类或商家用 contribution 对比首末月（labels 按增量，"
             "fastest_growth 为增幅最高项）。recurring 找连续出现项。"
-            "rank 降序。share 同时在本地显示最高项名称、金额及其占比。"
+            "rank 降序。share 一次返回总额 total、前五项 breakdown（标签、金额、占比）。"
             "sum 合计全部行，未筛选商家时不能代表某一家。按商家分组后用 max 查最高商家合计。",
             Compute,
         ),
@@ -156,7 +156,7 @@ def definitions(book: Book):
         tool(
             "finish_answer",
             "直接用自然语言回答问题、解释或给出建议，无需创建报告。可复用上文或先查询。"
-            "正文不填写账本数值或占位符，本轮计算和模拟结果会在回答下方自动显示。",
+            "正文用查询和计算给出的原始代号引用金额、占比和商家，本地自动还原。不要猜测或手写数值。",
             Answer,
         ),
         tool("finish_report", "仅在生成报告或追加图表时调用，结束本轮"),
@@ -203,6 +203,12 @@ class Tools:
         self.view.names = previous.view.names.copy()
         self.view.originals = previous.view.originals.copy()
         self.layout.resume(previous.layout, context)
+        # Restore only references that survived the bounded, redacted history.
+        # Copy into the child so cancelling the parent cannot invalidate them.
+        for key, token in previous.view.tokens.items():
+            if key[0] in self.layout.prior:
+                self.view.tokens[key] = token
+                self.view.values[token] = previous.view.resolve(token)
 
     def context(self, turn):
         # Re-project from server-owned datasets, never use the restored report as a message.
@@ -238,8 +244,8 @@ class Tools:
         return {
             "question": self.view.question(turn["question"]),
             **(
-                {"answer": self.view.question(turn["answer"])}
-                if turn.get("answer") and not turn.get("local_only")
+                {"answer": self.view.question(self.layout.answer_template)}
+                if self.layout.answer_template
                 else {}
             ),
             "sources": sources,

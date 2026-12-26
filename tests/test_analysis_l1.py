@@ -19,7 +19,7 @@ from beancount_ui.app import create_app
 from beancount_ui.config import Settings
 from beancount_ui.ledger import Ledger
 from fastapi.testclient import TestClient
-from test_analysis_api import follow, reply, setup_run, step
+from test_analysis_api import follow, reply, run, setup_run, step
 
 SCOPE = {"start": "2026-01-01", "end": "2026-05-31", "currency": "CNY"}
 PRESETS = ["five_percent", "ten_percent", "twenty_percent"]
@@ -147,7 +147,22 @@ def check_visible(obj):
         for field, value in obj.items():
             if field in {"id", "dataset"} and re.fullmatch("[0-9a-f]{8}", str(value)):
                 continue
-            if field in {"income", "expenses", "net", "value"} and value is not None:
+            if (
+                field
+                in {
+                    "income",
+                    "expenses",
+                    "net",
+                    "value",
+                    "amount",
+                    "total",
+                    "share",
+                    "difference",
+                    "growth",
+                    "contribution",
+                }
+                and value is not None
+            ):
                 if isinstance(value, dict):
                     assert set(value) == {"highest", "lowest"}
                 else:
@@ -318,3 +333,34 @@ def test_entire_wire_including_adaptive_history_errors_and_termination(tmp_path,
         return conversation(generated(tmp_path, 17, scale), monkeypatch, 17, mode)
 
     assert trace(1) == trace(7)
+
+
+def test_inline_answer_changes_locally_but_not_in_followup_payload(tmp_path, monkeypatch):
+    def model(body, n):
+        inspect_request(body)
+        last = json.loads(body["messages"][-1]["content"])
+        if n == 1:
+            return reply(("get_statistics", {"group": "merchant", "account": "Expenses"}))
+        if n == 2:
+            return reply(("calculate", {"dataset": last["id"], "operation": "share"}))
+        if n == 3:
+            top = last["breakdown"][0]
+            return reply(text=f"{top['label']}支出{top['amount']}，占{top['share']}。")
+        assert "{{m_" in last["previous"][0]["answer"]
+        return reply(text="建议按月检查。")
+
+    def trace(factor):
+        ledger = generated(tmp_path, 17, factor)
+        common_draws(monkeypatch, 17)
+        with TestClient(create_app(ledger.settings)) as client:
+            scope = SCOPE | {"mode": "deep", "hide_merchant": True, "hide_note": True}
+            params, preview, calls = setup_run(client, monkeypatch, model, scope)
+            first = run(client, preview)
+            answer = first["report"]["turns"][0]["answer"]
+            assert "Five dollars" in answer and "{{" not in answer
+            assert run(client, follow(client, params, first, "给个建议").json())["phase"] == "ready"
+            return calls, answer
+
+    left, text1 = trace(1)
+    right, text2 = trace(7)
+    assert left == right and text1 != text2
