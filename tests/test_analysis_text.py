@@ -1,0 +1,110 @@
+"""Receipt and posting text conditions on the same authorized income/expense snapshot."""
+
+import pytest
+from beancount_ui.analysis.insights import purchases
+from beancount_ui.analysis.queries import Book, Query
+from beancount_ui.analysis.scope import Scope
+
+MONTH = dict(start="2026-08-01", end="2026-08-31", currency="CNY", mode="deep")
+ORDERS = """
+2026-08-01 * "淘宝" "88VIP每日红包"
+  memo: "家庭采购"
+  Expenses:Online 15.80 CNY
+    memo: "抽纸"
+  Expenses:Food 12.50 CNY
+    memo: "牛奶500ml"
+  Expenses:Food 7.50 CNY
+    memo: "酸奶"
+  Assets:Cash
+    memo: "付款秘密"
+2026-08-02 * "淘宝" "电器"
+  memo: "家庭采购"
+  Expenses:Online 80.00 CNY
+    memo: "酸奶机"
+  Assets:Cash
+2026-08-03 * "淘宝" "退款"
+  memo: "售后"
+  Expenses:Food -2.00 CNY
+    memo: "牛奶500ml"
+  Assets:Cash
+2026-08-04 * "超市" "食材"
+  memo: "牛奶"
+  Expenses:Food 6.00 CNY
+    memo: "面包"
+  Assets:Cash
+"""
+
+
+@pytest.fixture
+def orders(ledger):
+    with (ledger.settings.ledger_dir / "txs/2026/08.bean").open("a", encoding="utf-8") as f:
+        f.write(ORDERS)
+    return ledger
+
+
+def term(word, field="posting_memo", op="contains"):
+    return dict(field=field, op=op, word=word)
+
+
+DAIRY = [
+    [term("淘宝", "merchant", "equals")],
+    [term("牛奶"), term("酸奶")],
+    [term("酸奶机", op="excludes")],
+]
+
+
+def test_dairy(orders):
+    book = Book(orders, Scope(**MONTH, memo="read"))
+    data = book.query(Query(group="month", filters=DAIRY))
+    assert data.rows[0]["expenses"] == "18.00"
+    finding = purchases(book, data, "purchase_size")
+    assert finding.local.periods[0]["count"] == 1
+    assert finding.local.periods[0]["mean"] == "20.00"
+
+
+@pytest.mark.parametrize(
+    ("filters", "total"),
+    [
+        ([[term("88vip", "narration")]], "35.80"),
+        ([[term("家庭采购", "transaction_memo", "equals")]], "115.80"),
+        ([[term("牛奶", "transaction_memo", "equals")]], "6.00"),
+        ([[term("牛奶")]], "10.50"),
+        ([[term("牛奶")], [term("酸奶")]], None),
+        ([[term("牛奶"), term("500ML")]], "10.50"),
+        ([[term("付款秘密")]], None),
+        ([[term(".*")]], None),
+        ([[term("淘宝", "merchant")], [term("采购", "transaction_memo")]], "115.80"),
+    ],
+)
+def test_text_totals(orders, filters, total):
+    book = Book(orders, Scope(**MONTH, memo="read"))
+    rows = book.query(Query(group="month", filters=filters)).rows
+    assert (rows[0]["expenses"] if rows else None) == total
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        [],
+        [[]],
+        [[term("  ")]],
+        [[term("5", "amount")]],
+        [[term("牛奶", op="regex")]],
+        [[term("a")] * 7],
+        [[term("x")]] * 9,
+    ],
+)
+def test_invalid_text_conditions(bad):
+    with pytest.raises(ValueError):
+        Query(group="day", filters=bad)
+
+
+def test_permissions_and_missing_text(orders):
+    book = Book(orders, Scope(**MONTH, hide_note=True, hide_merchant=True))
+    for field in ("merchant", "narration", "transaction_memo", "posting_memo"):
+        with pytest.raises(ValueError):
+            book.query(Query(group="month", filters=[[term("a", field)]]))
+    no_memo = Book(orders, Scope(**(MONTH | {"currency": "JPY"}), memo="read"))
+    assert not no_memo.query(
+        Query(group="month", filters=[[term("x", "transaction_memo", "excludes")]])
+    ).rows

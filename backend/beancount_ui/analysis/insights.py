@@ -131,7 +131,7 @@ def budget_excluded(account: str, questions: list[str]) -> bool:
 def simulate_budget(book: Book, data: Dataset, reduction: str) -> Finding:
     result = expense_finding(book, data, "simulate_budget")
     spec = data.spec
-    if account_kind(spec.account) != "expenses" or spec.merchant:
+    if account_kind(spec.account) != "expenses" or spec.merchant or spec.filters:
         raise AnswerIssue("请先按一个具体支出科目查询，不限定商家，不可调整所有科目。")
     start, end, items = book.matching(spec)
     percent = REDUCTIONS[reduction]
@@ -177,6 +177,8 @@ def exclude_expense(
 ) -> Finding:
     result = expense_finding(book, data, "exclude_expense")
     spec = data.spec
+    if spec.filters:
+        raise ValueError("局部匹配不能模拟整笔或整类排除")
     if month and spec.month and month != spec.month:
         raise ValueError("月份与授权查询不一致")
     month = month or spec.month

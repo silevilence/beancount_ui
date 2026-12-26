@@ -54,6 +54,7 @@ def monthly_extremes(data: Dataset) -> dict:
         data.spec.group != "month"
         or data.spec.account
         or data.spec.merchant
+        or data.spec.filters
         or data.truncated
         or not 2 <= len(data.rows) <= MAX_SAMPLE
     ):

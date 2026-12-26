@@ -17,6 +17,7 @@ from ..advanced_query import query_snapshot, run_isolated
 from ..ledger import Ledger
 from ..record_template import current_day
 from ..statistics import account_kind, period_start, periods, totals
+from .conditions import Filters, memo_text
 from .scope import Scope
 
 MAX_ROWS = 1000
@@ -25,12 +26,16 @@ GROUPS = (*TIME, "account", "merchant", "narration", "transactions")
 Group = Literal["month", "week", "day", "account", "merchant", "narration", "transactions"]
 
 
-class Query(BaseModel):
+class StatsRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
     group: Group
     account: str = Field(default="", max_length=300)
     month: str = Field(default="", pattern=r"^(?:\d{4}-(?:0[1-9]|1[0-2]))?$")
     merchant: str = Field(default="", max_length=500)
+
+
+class Query(StatsRequest):
+    filters: Filters | None = None
 
 
 @dataclass(frozen=True)
@@ -42,6 +47,13 @@ class Entry:
     number: Decimal
     # Internal snapshot identity shared by all the postings of a transaction.
     transaction: int = 0
+    transaction_memo: str = ""
+    posting_memo: str = ""
+
+    def matches(self, filters: Filters) -> bool:
+        return all(
+            any(term.matches(getattr(self, term.field)) for term in clause) for clause in filters
+        )
 
     def detail(self):
         return {
@@ -125,7 +137,16 @@ class Book:
         self.scope = scope
         self.today = current_day()
         self.entries = [
-            Entry(tx.date, p.account, tx.payee or "", tx.narration or "", p.units.number, index)
+            Entry(
+                tx.date,
+                p.account,
+                tx.payee or "",
+                tx.narration or "",
+                p.units.number,
+                index,
+                memo_text(tx) if scope.memo != "off" else "",
+                memo_text(p) if scope.memo != "off" else "",
+            )
             for index, tx in enumerate(snapshot.entries)
             if isinstance(tx, data.Transaction) and scope.start <= tx.date <= scope.end
             for p in tx.postings
@@ -146,6 +167,10 @@ class Book:
     def matching(self, spec: Query):
         if not self.scope.permits(spec.group) or (spec.merchant and not self.scope.deep):
             raise ValueError("请先授权相应的数据范围")
+        if spec.filters and any(
+            t.field not in self.scope.text_fields() for c in spec.filters for t in c
+        ):
+            raise ValueError("文字条件超出授权范围")
         start, end = self.scope.start, self.scope.end
         if spec.month:
             if not str(start)[:7] <= spec.month <= str(end)[:7]:
@@ -163,6 +188,7 @@ class Book:
                 or e.account.startswith(spec.account + ":")
             )
             and (not spec.merchant or e.merchant == spec.merchant)
+            and (not spec.filters or e.matches(spec.filters))
         ]
         return start, end, items
 

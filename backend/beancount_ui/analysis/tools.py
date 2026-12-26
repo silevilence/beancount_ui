@@ -10,7 +10,7 @@ from .answers import AnswerIssue, one_preset
 from .calculations import Calculation, calculate
 from .insights import REDUCTIONS, budget_excluded, exclude_expense, purchases, simulate_budget
 from .privacy import QueryBudget, Visibility, monthly_extremes
-from .queries import GROUPS, Book, Query
+from .queries import GROUPS, Book, Query, StatsRequest
 from .report import Chart, Layout, Section, Table
 
 
@@ -96,7 +96,7 @@ def definitions(book: Book):
         "get_statistics",
         "本地查询。group 为分组，month 分组包含空月。account 可填 Expenses、Income 或实际科目；"
         "month 筛选范围内的单个 YYYY-MM。可省略筛选。返回收入、支出、结余。",
-        Query,
+        StatsRequest,
     )
     fields = stats["function"]["parameters"]["properties"]
     fields["group"]["enum"] = [g for g in GROUPS if book.scope.permits(g)]
@@ -313,6 +313,8 @@ class Tools:
                 ):
                     return Outcome({"unavailable": "本轮只选一个档位，请直接说明已选方案。"})
                 return self.record(simulate_budget(self.book, data, params.reduction))
+            if params.field == "net" and data.spec.filters:
+                raise ValueError("局部匹配不能计算整体结余")
             if params.field == "net" and (data.spec.account or data.spec.merchant):
                 if data.spec.group != "month":
                     raise AnswerIssue("结余需同时包含收支。请使用不筛选科目和商家的月度查询。")
@@ -354,7 +356,7 @@ class Tools:
         if name == "query_bql":
             result = self.book.bql(Bql.model_validate(args).query)
         else:
-            spec = Query.model_validate(args)
+            spec = Query(**StatsRequest.model_validate(args).model_dump())
             if not self.book.scope.permits(spec.group) or (
                 not self.book.scope.deep and "merchant" in args
             ):

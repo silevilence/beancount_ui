@@ -9,6 +9,7 @@ from pydantic import BaseModel, ConfigDict
 from ..statistics import totals
 from .answers import AnswerIssue, calendar_months, check_answer, check_evidence
 from .calculations import Finding
+from .conditions import describe
 from .evidence import ExclusionDetails, PurchaseDetails
 from .inline import distribution, resolve_answer, supplement
 from .privacy import Visibility
@@ -63,7 +64,9 @@ def supported(chart: Chart, data: Dataset):
 
 
 def local_conditions(view: Visibility, spec: Query):
-    conditions = spec.model_dump()
+    conditions = spec.model_dump(exclude={"filters"})
+    if spec.filters:
+        conditions["condition"] = describe(spec.filters)
     if spec.merchant and view.scope.hide_merchant:
         conditions["merchant"] = view.name("merchant", spec.merchant)
     return conditions
@@ -285,13 +288,22 @@ class Layout:
                 if finding.operation == "sum" and finding.value is not None:
                     # Grouping the same postings by month or merchant does not change a sum.
                     spec = data.spec
-                    identity = (finding.field, spec.account, spec.merchant, spec.month, data.query)
+                    identity = (
+                        finding.field,
+                        spec.account,
+                        spec.merchant,
+                        spec.month,
+                        spec.filters,
+                        data.query,
+                    )
                     if identity in sums:
                         continue
                     sums.add(identity)
                 fact = local_finding(self.view, finding, direct=True)
                 fact["rows"] = []
-                fact.update(data.spec.model_dump())
+                fact.update(data.spec.model_dump(exclude={"filters"}))
+                if data.spec.filters:
+                    fact["condition"] = describe(data.spec.filters)
                 facts.append(fact)
             if any(not step["ok"] and step["label"] != "直接回答" for step in steps):
                 warnings.append("部分查询或工具请求未通过校验，回答可能不完整。")
