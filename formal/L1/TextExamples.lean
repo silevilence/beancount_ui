@@ -39,6 +39,16 @@ theorem confirmed_trace_scale (cs : Conditions) (book : Ledger) (k : Nat)
     trace (confirmSelection cs book) ask tape p h := by
   rw [confirm_scale, trace_scale _ k pos]
 
+-- The predicate may inspect any metadata, never the monetary ticks.
+theorem metadata_trace_scale (test : Meta → Bool) (book : Ledger) (k : Nat)
+    (pos : 0 < k) (ask : Strategy) (tape : Tape) (p : Public) (h : History) :
+    trace ((scale k book).filter fun x => test x.key) ask tape p h =
+    trace (book.filter fun x => test x.key) ask tape p h := by
+  rw [selected_scale, trace_scale _ k pos]
+
+theorem guessed_price_leaks :
+    ("价格30元".toList.contains '3') ≠ ("价格60元".toList.contains '3') := by decide
+
 namespace Examples
 
 def terms : Conditions :=
@@ -54,6 +64,12 @@ def orders : Ledger :=
     transactionMemo := "采购"
     postingMemo := if p.key.month == 1 then "牛奶500ml" else "面包"
     note := if p.key.month == 3 then "88VIP" else "午饭"}}
+
+#guard textMatches (orders[0]).key ⟨.posting_memo, .ends_with, "ml"⟩
+#guard textMatches (orders[0]).key ⟨.posting_memo, .starts_with, "牛奶"⟩
+#guard textMatches (orders[0]).key ⟨.merchant, .in, "Cafe|便利店"⟩
+#guard textMatches (orders[0]).key ⟨.posting_memo, .any_contains, "牛奶|面包"⟩
+#guard textMatches (sample[0]).key ⟨.posting_memo, .is_empty, ""⟩
 
 def locked : Scope := {deep with condition := some 11}
 def byCategory : Query := {group := .account, condition := some 11}

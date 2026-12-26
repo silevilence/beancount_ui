@@ -5,18 +5,25 @@ namespace L1
 def timeGroup (g : Group) : Bool := [.month, .week, .day].contains g
 
 -- Text is case folded before matching. Blocked fields cannot be probed,
--- even through a negated condition. Aliases are for grouping only.
+-- even through negation. A blocked field holds only its issued public alias.
 def textMatches (m : Meta) (t : Term) : Bool :=
   let value := match t.field with
     | .merchant => m.merchant
     | .narration => m.note
     | .transaction_memo => m.transactionMemo
     | .posting_memo => m.postingMemo
-  !m.blocked.contains t.field && !value.isEmpty &&
-    match t.op with
+  if m.blocked.contains t.field then
+    t.op == .equals && !value.isEmpty && value == t.word
+  else if t.op == .is_empty then value.isEmpty
+  else !value.isEmpty && match t.op with
     | .equals => value == t.word
     | .contains => value.contains t.word
     | .excludes => !value.contains t.word
+    | .starts_with => value.startsWith t.word
+    | .ends_with => value.endsWith t.word
+    | .is_empty => false
+    | .in => (t.word.splitOn "|").contains value
+    | .any_contains => (t.word.splitOn "|").any fun w => value.contains w
 
 def matchesAll (cs : Conditions) (m : Meta) :=
   cs.all fun clause => clause.any (textMatches m)
@@ -30,7 +37,9 @@ theorem confirm_scale (cs : Conditions) (ps : Ledger) (k : Nat) :
   simp [scale, confirmSelection, Function.comp_def]
 
 def termAllowed (s : Scope) (t : Term) : Bool :=
-  s.deep && !t.word.isEmpty && t.word.length <= 80 &&
+  s.deep && (t.word.isEmpty == (t.op == .is_empty)) && t.word.length <= 80 &&
+    (![TextOp.in, .any_contains].contains t.op ||
+      ((t.word.splitOn "|").length <= 6 && !(t.word.splitOn "|").contains "")) &&
     match t.field with
     | .merchant => !s.hideMerchant
     | .narration => !s.hideNote

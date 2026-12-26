@@ -25,6 +25,9 @@ REQUIRED = {
     "hidden_search_leaks",
     "raw_memo_leaks",
     "matched_row_leaks",
+    "deep_limit_free",
+    "metadata_trace_scale",
+    "guessed_price_leaks",
     "confirm_scale",
     "text_selected_scale",
     "confirmed_trace_scale",
@@ -210,7 +213,7 @@ EXCLUDED = {
     "arbitrary": ("备注", {"filters": [[{"field": "merchant", "op": "regex", "word": ".*"}]]}),
     "local_net": ("备注", None),
     "guessed_label": (
-        "备注",
+        "guessed_price_leaks",
         {"filters": [[{"field": "merchant", "op": "contains", "word": "500ml"}]]},
     ),
     "overlap": ("备注", None),
@@ -269,6 +272,7 @@ def test_excluded_operations(code, tmp_path):
         assert "500ml" not in str(value)
         assert value["rows"][0]["posting_memo"].startswith("分录备注_")
     elif code == "overlap":
+        tools = Tools(Book(ledger, scope.model_copy(update={"mode": "summary"})))
         budget = QueryBudget()
         budget.admit(tools.book, Query(group="account", month="2026-02"))
         with pytest.raises(ValueError):

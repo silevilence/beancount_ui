@@ -145,7 +145,9 @@ class Visibility:
         self.originals: dict[tuple[str, str], str] = {}
         self.values: dict[str, Reference] = {}
         self.tokens: dict[tuple[str, int, str], str] = {}
-        self.hidden = {normalized(t.word) for c in self.scope.conditions or () for t in c}
+        self.hidden = {
+            normalized(w) for c in self.scope.conditions or () for t in c for w in t.words
+        }
         for entry in book.entries:
             if self.scope.hide_merchant or not self.scope.deep:
                 self.hidden.add(normalized(entry.merchant))
@@ -241,8 +243,10 @@ class Visibility:
             raise ValueError("未授权文字筛选")
         for clause in filters:
             for t in clause:
-                if (self.scope.protect and self.mask_label_literal(t.word)) or INSTRUCTION.search(
-                    t.word
+                if any(
+                    (self.scope.protect and self.mask_label_literal(w)) or INSTRUCTION.search(w)
+                    for w in t.words
+                    if w
                 ):
                     raise ValueError("请使用本地匹配")
         labels = {(field, getattr(e, field)) for field in fields for e in self.book.entries}
@@ -368,7 +372,9 @@ class QueryBudget:
         self.small_groups: set[Entry] = set()
 
     def admit(self, book: Book, spec: Query):
-        if not book.scope.protect:
+        # Deep mode already grants individual postings, or a single immutable
+        # local selection. Summary mode still protects small groups.
+        if not book.scope.protect or book.scope.deep:
             return
         with self.lock:
             self._admit(book, spec)

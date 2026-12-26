@@ -71,6 +71,11 @@ def test_dairy(orders):
         ([[term("牛奶")]], "10.50"),
         ([[term("牛奶")], [term("酸奶")]], None),
         ([[term("牛奶"), term("500ML")]], "10.50"),
+        ([[term("牛奶", op="starts_with")]], "10.50"),
+        ([[term("ML", op="ends_with")]], "10.50"),
+        ([[term("面包|酸奶", op="in")]], "13.50"),
+        ([[term("牛奶|面包", op="any_contains")]], "16.50"),
+        ([[term("", op="is_empty")]], None),
         ([[term("付款秘密")]], None),
         ([[term(".*")]], None),
         ([[term("淘宝", "merchant")], [term("采购", "transaction_memo")]], "115.80"),
@@ -88,6 +93,9 @@ def test_text_totals(orders, filters, total):
         [],
         [[]],
         [[term("  ")]],
+        [[term("x", op="is_empty")]],
+        [[term("x||y", op="in")]],
+        [[term("a|b|c|d|e|f|g", op="any_contains")]],
         [[term("5", "amount")]],
         [[term("牛奶", op="regex")]],
         [[term("a")] * 7],
@@ -336,3 +344,54 @@ def test_invalid_mixed_model_query_does_not_retry_without_filter(orders, monkeyp
     result = run(client, preview)
     assert result["phase"] == "clarification" and "条件" in result["note"]
     assert len(calls) == 1 and not result["report"]
+
+
+def test_deep_combinations_and_exact_references(orders):
+    from beancount_ui.analysis.tools import Tools
+
+    tools = Tools(Book(orders, Scope(**MONTH, memo="read")))
+
+    def query(**args):
+        return tools.dispatch("get_statistics", args).data
+
+    rows = query(group="transactions")["rows"]
+    alias = rows[1]["posting_memo"]
+    assert alias.startswith("分录备注_")
+    for word in ["酸", "奶", "酸奶", "机", "包", "面", "纸", "抽", "抽纸", "酸奶机"]:
+        query(
+            group="account",
+            month="2026-08",
+            merchant="淘宝",
+            account="Expenses:Food",
+            filters=[[term(word)]],
+        )
+    data = query(
+        group="month",
+        month="2026-08",
+        merchant="淘宝",
+        account="Expenses:Food",
+        filters=[[term(alias, op="equals")]],
+    )
+    assert tools.layout.datasets[data["id"]].rows[0]["expenses"] == "10.50"
+    assert not query(group="month", filters=[[term(alias, "narration", "equals")]])["rows"]
+    assert not query(group="month", filters=[[term(alias[:-1], op="starts_with")]])["rows"]
+    with pytest.raises(ValueError):
+        query(group="month", filters=[[term("酸奶|500ml", op="any_contains")]])
+
+
+def test_empty_and_private_alternatives(orders):
+    from beancount_ui.analysis.tools import Tools
+
+    tools = Tools(
+        Book(
+            orders,
+            Scope(**MONTH, memo="local", conditions=[[term("500ml|酸奶", op="any_contains")]]),
+        )
+    )
+    question = tools.view.question("500ml和酸奶")
+    assert "ml" not in question and "酸奶" not in question
+    assert (
+        Query(group="day", filters=[[dict(field="merchant", op="is_empty")]])
+        .filters[0][0]
+        .matches("")
+    )

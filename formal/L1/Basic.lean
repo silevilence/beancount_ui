@@ -13,7 +13,7 @@ inductive TextField where
   deriving Repr, DecidableEq
 
 inductive TextOp where
-  | equals | contains | excludes
+  | equals | contains | excludes | starts_with | ends_with | is_empty | in | any_contains
   deriving Repr, DecidableEq
 
 structure Term where

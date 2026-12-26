@@ -54,6 +54,7 @@ class StatsRequest(BaseModel):
 
 class Query(StatsRequest):
     filters: Filters | None = None
+    references: frozenset[tuple[str, str, str]] = Field(default_factory=frozenset, exclude=True)
     blocked: frozenset[tuple[str, str]] = Field(default_factory=frozenset, exclude=True)
 
 
@@ -72,7 +73,9 @@ class Entry:
     def matches(self, spec: Query) -> bool:
         def matches(term):
             value = getattr(self, term.field)
-            return (term.field, value) not in spec.blocked and term.matches(value)
+            if (term.field, value) in spec.blocked:
+                return term.op == "equals" and (term.field, term.word, value) in spec.references
+            return term.matches(value)
 
         return all(any(matches(t) for t in clause) for clause in spec.filters or ())
 

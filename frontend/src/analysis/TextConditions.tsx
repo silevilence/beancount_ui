@@ -11,7 +11,16 @@ export const permissions = {
   local: "仅本地匹配",
   read: "允许读取",
 };
-const ops = { equals: "等于", contains: "包含", excludes: "不含" };
+const ops = {
+  equals: "等于",
+  contains: "包含",
+  excludes: "不含",
+  starts_with: "开头是",
+  ends_with: "结尾是",
+  is_empty: "未填写",
+  in: "等于任一",
+  any_contains: "包含任一",
+};
 
 function fields(s: Scope) {
   return (Object.keys(labels) as Term["field"][]).filter((f) =>
@@ -22,13 +31,26 @@ function fields(s: Scope) {
         : !!s.memo && s.memo !== "off",
   );
 }
+function multiple(op: Term["op"]) {
+  return op === "in" || op === "any_contains";
+}
+
 export function invalidConditions(s: Scope) {
   const allowed = fields(s);
   return (
     (s.memo === "local" && !s.conditions?.length) ||
-    s.conditions
-      ?.flat()
-      .some((t) => !t.word.trim() || !allowed.includes(t.field))
+    s.conditions?.flat().some(
+      (t) =>
+        !allowed.includes(t.field) ||
+        (t.op !== "is_empty" &&
+          (!t.word.trim() ||
+            (multiple(t.op) &&
+              (t.word.split("|").length > 6 ||
+                t.word
+                  .trim()
+                  .split("|")
+                  .some((w) => !w || w.trim() !== w))))),
+    )
   );
 }
 export function TextConditions({
@@ -85,6 +107,10 @@ export function TextConditions({
         </p>
       )}
       <h3>本地文字筛选</h3>
+      <p>
+        可填写 88VIP、500ml 等原文，确认后模型只收到条件代号。「任一」用 |
+        分隔，最多六个词，如牛奶|酸奶。
+      </p>
       {clauses.map((clause, i) => (
         <div className="ar-clause" key={i}>
           <strong>
@@ -121,7 +147,12 @@ export function TextConditions({
                 <select
                   aria-label={"匹配方式 " + key}
                   value={term.op}
-                  onChange={(e) => update({ op: e.target.value as Term["op"] })}
+                  onChange={(e) =>
+                    update({
+                      op: e.target.value as Term["op"],
+                      word: e.target.value === "is_empty" ? "" : term.word,
+                    })
+                  }
                 >
                   {Object.entries(ops).map(([op, label]) => (
                     <option key={op} value={op}>
@@ -131,7 +162,14 @@ export function TextConditions({
                 </select>
                 <input
                   aria-label={"关键词 " + key}
-                  placeholder="关键词"
+                  disabled={term.op === "is_empty"}
+                  placeholder={
+                    term.op === "is_empty"
+                      ? "无需填写"
+                      : multiple(term.op)
+                        ? "牛奶|酸奶"
+                        : "关键词"
+                  }
                   maxLength={80}
                   value={term.word}
                   onChange={(e) => update({ word: e.target.value })}
@@ -177,7 +215,7 @@ export function TextConditions({
         </p>
       )}
       {invalidConditions(scope) && (
-        <p role="alert">请填写关键词并更换或移除未授权的字段。</p>
+        <p role="alert">请检查字段授权和关键词。分隔符两侧不能留空格或空词。</p>
       )}
     </section>
   );

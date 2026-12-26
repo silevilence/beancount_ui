@@ -122,7 +122,9 @@ def definitions(book: Book):
         term["properties"]["field"]["enum"] = sorted(allowed)
         schema["items"]["items"] = term
         schema["description"] = (
-            "仅匹配模型可见原文。外层各组为且，组内各条件为或。最多八组六项，逐字匹配。"
+            "只匹配可见原文。equals 也可用同字段已返回的完整代号。"
+            "is_empty 不填 word。in 等于任一、any_contains 包含任一，用 | 分隔至多六个字面词。"
+            "外层各组为且，组内各条件为或。最多八组六项，逐字匹配。"
         )
         fields["filters"] = schema
     exclude = tool(
@@ -400,10 +402,20 @@ class Tools:
             filters = (
                 FILTERS.validate_python(request.pop("filters")) if "filters" in request else None
             )
+            blocked = self.view.blocked_labels(filters) if filters else frozenset()
+            references = frozenset(
+                (t.field, t.word, value)
+                for clause in filters or ()
+                for t in clause
+                if t.op == "equals"
+                and (value := self.view.originals.get((t.field, t.word)))
+                and (t.field, value) in blocked
+            )
             spec = Query(
                 **StatsRequest.model_validate(request).model_dump(),
                 filters=filters,
-                blocked=self.view.blocked_labels(filters) if filters else frozenset(),
+                blocked=blocked,
+                references=references,
             )
             if not self.book.scope.permits(spec.group) or (
                 not self.book.scope.deep and "merchant" in args
@@ -423,7 +435,7 @@ class Tools:
         visible = self.view.dataset(result)
         if result.spec.filters and not self.condition:
             visible["match_scope"] = (
-                "仅匹配可见文字，不含代号所指原文。如需完整匹配请在文字筛选与备注中确认条件。"
+                "仅匹配可见文字或已返回的完整代号。如需完整匹配请在文字筛选与备注中确认条件。"
             )
         if result.spec.month:
             visible["month"] = result.spec.month

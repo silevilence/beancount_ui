@@ -7,6 +7,9 @@ import L1.TextExamples
 #print axioms L1.hidden_search_leaks
 #print axioms L1.raw_memo_leaks
 #print axioms L1.matched_row_leaks
+#print axioms L1.deep_limit_free
+#print axioms L1.metadata_trace_scale
+#print axioms L1.guessed_price_leaks
 #print axioms L1.confirm_scale
 #print axioms L1.text_selected_scale
 #print axioms L1.confirmed_trace_scale

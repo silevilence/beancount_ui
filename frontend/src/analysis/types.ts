@@ -12,7 +12,15 @@ export interface Options {
 }
 export interface Term {
   field: "merchant" | "narration" | "transaction_memo" | "posting_memo";
-  op: "equals" | "contains" | "excludes";
+  op:
+    | "equals"
+    | "contains"
+    | "excludes"
+    | "starts_with"
+    | "ends_with"
+    | "is_empty"
+    | "in"
+    | "any_contains";
   word: string;
 }
 export interface Scope {

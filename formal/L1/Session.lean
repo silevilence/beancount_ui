@@ -9,7 +9,7 @@ structure Decisions where
   stats : Scope → Query → Option QueryView
   result : Scope → Query → Op → Field → Option Finding
   extra : Scope → Query → Insight → Budget → Option (Finding × Budget)
-  limit : Query → Budget → Option Budget
+  limit : Scope → Query → Budget → Option Budget
   pie : Scope → Query → Field → Bool
 
 def pieAllowed (book : Ledger) (s : Scope) (q : Query) (f : Field) : Bool :=
@@ -23,7 +23,7 @@ def decisions (book : Ledger) : Decisions where
   stats := fun s q => query s q book
   result := fun s q op f => calculation s q op f book
   extra := fun s q op budget => insight s q op budget book
-  limit := allowFilter (canonical book)
+  limit := scopedLimit (canonical book)
   pie := pieAllowed (canonical book)
 
 theorem decisions_scale (book : Ledger) (k : Nat) (pos : 0 < k) :
@@ -92,7 +92,7 @@ def toolStep (d : Decisions) (p : Public) (a : Action) (draws : List Nat) :
     return (.accounts d.accounts, p)
   | .get_statistics q =>
     let view ← d.stats s q
-    let b ← d.limit q p.budget
+    let b ← d.limit s q p.budget
     let id :: slots ← allocate p.used draws (1 + 3 * view.labels.length) | none
     return (.dataset id view slots,
             {register p id slots with budget := b, sources := (id, q) :: p.sources})

@@ -37,6 +37,13 @@ def allowFilter (book : Ledger) (q : Query) (b : Budget) : Option Budget := Id.r
   if ids.length < 3 && ids.any b.small.contains then return none
   return some ⟨key :: b.filters, if ids.length < 3 then ids ++ b.small else b.small⟩
 
+def scopedLimit (book : Ledger) (s : Scope) (q : Query) (b : Budget) : Option Budget :=
+  if s.deep then some b else allowFilter book q b
+
+theorem deep_limit_free (book : Ledger) (s : Scope) (deep : s.deep = true)
+    (q : Query) (b : Budget) : scopedLimit book s q b = some b := by
+  simp [scopedLimit, deep]
+
 def receiptValues (ps : Ledger) : List Int :=
   let ids := (ps.map (·.key.transaction)).eraseDups
   let sums := ids.map fun n =>
@@ -135,7 +142,7 @@ def runInsight (s : Scope) (q : Query) (op : Insight) (b : Budget)
       let month ← requested
       guard (q.group != .transactions && category q && s.months.contains month)
       let filter : Query := {group := .month, account := q.account, month := some month}
-      let next ← allowFilter book filter b
+      let next ← scopedLimit book s filter b
       let result ← simulateExclusion s book month (book.filter (matchesQuery filter)) false
       return (result, next)
 
