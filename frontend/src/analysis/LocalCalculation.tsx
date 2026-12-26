@@ -4,6 +4,7 @@ import type { Finding, PurchasePeriod } from "./types";
 const titles: Record<string, string> = {
   purchase_frequency: "消费频率",
   purchase_size: "单次消费",
+  expense_share: "同期支出占比",
   simulate_budget: "预算模拟",
   exclude_expense: "排除支出模拟",
 };
@@ -17,9 +18,13 @@ function period(p: { start: string; end: string }) {
 }
 
 export function analysisSummary(f: Finding) {
+  if (f.operation === "expense_share")
+    return (f.value === null ? "" : f.value + "% · ") + f.observation;
   const data = f.local;
   if (!data || "periods" in data || f.value === null) return f.observation;
   const value = amount(f.value, f.unit);
+  if ("reduction" in data && data.matched && f.operation === "exclude_expense")
+    return "假设排除匹配净支出 " + value;
   if ("reduction" in data)
     return "预算调低 " + data.reduction + "% · 预计节省 " + value;
   const label =
@@ -86,7 +91,10 @@ export function LocalDetails({ finding: f }: { finding: Finding }) {
       )}
       {"reduction" in d ? (
         <p>
-          {period(d)} · 科目净支出 {amount(d.expense, f.unit)}，其余收支不变。
+          {period(d)} · {d.matched ? "匹配净支出" : "科目净支出"}{" "}
+          {amount(d.expense, f.unit)}，其余收支不变。
+          {d.matched &&
+            "只调整匹配的支出分录，含匹配退款。结余按同期全部收支计算。"}
         </p>
       ) : (
         <p>

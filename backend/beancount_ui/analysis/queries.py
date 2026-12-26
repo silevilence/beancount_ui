@@ -53,6 +53,10 @@ class StatsRequest(BaseModel):
 
 
 class Query(StatsRequest):
+    @property
+    def matched(self):
+        return bool(self.filters or self.merchant)
+
     filters: Filters | None = None
     references: frozenset[tuple[str, str, str]] = Field(default_factory=frozenset, exclude=True)
     blocked: frozenset[tuple[str, str]] = Field(default_factory=frozenset, exclude=True)

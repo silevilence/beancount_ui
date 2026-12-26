@@ -1016,6 +1016,7 @@ it("长流程先显示本轮结果摘要，按需展开每个实际步骤", asyn
 it("仅本地匹配即使关闭预览也要先确认完整条件", async () => {
   const calls = mount((path, data) => {
     if (path === "preview") {
+      expect(data.scope.compare_period).toBe(true);
       expect(data.scope.conditions).toEqual([
         [{ field: "posting_memo", op: "contains", word: "牛奶" }],
       ]);
@@ -1041,6 +1042,14 @@ it("仅本地匹配即使关闭预览也要先确认完整条件", async () => {
   fireEvent.change(inDialog().getByLabelText("备注权限"), {
     target: { value: "local" },
   });
+  const baseline =
+    inDialog().getByLabelText("允许用同期全部收支计算占比和模拟结余");
+  expect(baseline).not.toBeChecked();
+  fireEvent.click(baseline);
+  const match = inDialog().getByLabelText("匹配方式 1.1");
+  fireEvent.change(match, { target: { value: "is_empty" } });
+  expect(inDialog().getByLabelText("关键词 1.1")).toBeDisabled();
+  fireEvent.change(match, { target: { value: "contains" } });
   expect(inDialog().getByRole("button", { name: "应用设置" })).toBeDisabled();
   fireEvent.change(inDialog().getByLabelText("关键词 1.1"), {
     target: { value: "牛奶" },

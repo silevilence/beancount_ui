@@ -14,6 +14,7 @@ from .evidence import (
     BudgetDetails,
     Direction,
     ExclusionDetails,
+    MatchedBudgetDetails,
     PurchaseDetails,
     Receipt,
     mentions_account,
@@ -128,35 +129,62 @@ def budget_excluded(account: str, questions: list[str]) -> bool:
     return False
 
 
-def simulate_budget(book: Book, data: Dataset, reduction: str) -> Finding:
-    result = expense_finding(book, data, "simulate_budget")
+def period_analysis(book: Book, data: Dataset, name: Insight, reduction: str = "") -> Finding:
+    """Use a fixed denominator locally. Never register the baseline as a dataset."""
+    result = expense_finding(book, data, name)
     spec = data.spec
-    if account_kind(spec.account) != "expenses" or spec.merchant or spec.filters:
-        raise AnswerIssue("请先按一个具体支出科目查询，不限定商家，不可调整所有科目。")
+    if book.scope.conditions and not book.scope.compare_period:
+        raise ValueError("未授权同期对照")
+    if not spec.matched and account_kind(spec.account) != "expenses":
+        raise AnswerIssue("请选择具体支出科目或匹配条件")
     start, end, items = book.matching(spec)
-    percent = REDUCTIONS[reduction]
-    result.scenario = reduction
+    period = [e for e in book.entries if start <= e.day <= end]
+
+    def expenses(entries):
+        return sum((e.number for e in entries if account_kind(e.account) == "expenses"), Decimal(0))
+
     with localcontext(prec=book.precision):
-        expense = sum((e.number for e in items), Decimal(0))
-        if expense <= 0:
-            result.observation = "所选科目没有正的净支出，无法模拟"
+        expense = expenses(items)
+        if name == "expense_share":
+            result.unit = "%"
+            total = expenses(period)
+            if total <= 0 or expense < 0:
+                result.observation = "同期净支出非正或匹配净支出为负，无法计算占比"
+            else:
+                result.value = rounded(expense * 100 / total)
+                result.observation = "匹配净支出占同期全部净支出的比例，含退款"
             return result
-        # The baseline is the entire authorized period, not the expense subset.
-        _, _, all_entries = book.matching(Query(group="month", month=spec.month))
-        baseline = -sum(e.number for e in all_entries)
-        result.value = rounded(expense * percent / 100)
-        result.observation = "模拟下调所选科目，其余收支不变，预计节省额见本地"
-        result.local = BudgetDetails(
+        if expense <= 0:
+            result.observation = (
+                "匹配净支出非正，无法模拟" if spec.matched else "所选科目没有正的净支出，无法模拟"
+            )
+            return result
+        baseline = -sum(e.number for e in period)
+        if name == "simulate_budget":
+            percent = REDUCTIONS[reduction]
+            result.scenario = reduction
+            result.value = rounded(expense * percent / 100)
+            result.observation = (
+                "仅调低匹配净支出，其余收支不变"
+                if spec.matched
+                else "模拟下调所选科目，其余收支不变，预计节省额见本地"
+            )
+        elif name == "exclude_expense":
+            percent = 100
+            result.value = format(expense, "f")
+            result.observation = "仅排除匹配支出分录，含匹配退款，其余收支不变"
+        else:
+            raise ValueError("不支持的模拟")
+        details = MatchedBudgetDetails if spec.matched else BudgetDetails
+        result.local = details(
             start=str(start),
             end=str(end),
             reduction=percent,
             expense=format(expense, "f"),
             baseline_net=format(baseline, "f"),
-            # Apply the displayed saving for a reconcilable local balance.
-            # Nothing in the public output branches on this rounded value.
             simulated_net=format(baseline + Decimal(result.value), "f"),
         )
-    return result
+        return result
 
 
 def net_position(series: list[Decimal], index: int):
@@ -177,8 +205,12 @@ def exclude_expense(
 ) -> Finding:
     result = expense_finding(book, data, "exclude_expense")
     spec = data.spec
+    if spec.matched and not receipt:
+        if month and month != spec.month:
+            raise ValueError("请使用已确认的查询时段")
+        return period_analysis(book, data, "exclude_expense")
     if spec.filters:
-        raise ValueError("局部匹配不能模拟整笔或整类排除")
+        raise ValueError("匹配部分商品不能排除整笔交易")
     if month and spec.month and month != spec.month:
         raise ValueError("月份与授权查询不一致")
     month = month or spec.month

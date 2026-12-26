@@ -22,6 +22,7 @@ class Scope(BaseModel):
     memo: Literal["off", "local", "read"] = "off"
 
     conditions: Filters | None = None
+    compare_period: StrictBool = False
 
     @model_validator(mode="after")
     def validate_consent(self) -> Self:
@@ -29,6 +30,8 @@ class Scope(BaseModel):
             raise ValueError("备注需要深度分析")
         if self.memo == "local" and not self.conditions:
             raise ValueError("仅本地匹配需要指定文字条件")
+        if self.compare_period and not self.conditions:
+            raise ValueError("同期对照授权仅适用于本地条件")
         if self.conditions and any(
             t.field not in self.text_fields() for c in self.conditions for t in c
         ):

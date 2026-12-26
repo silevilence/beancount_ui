@@ -7,8 +7,11 @@ import L1.TextExamples
 #print axioms L1.hidden_search_leaks
 #print axioms L1.raw_memo_leaks
 #print axioms L1.matched_row_leaks
+#print axioms L1.blocked_requires_grant
 #print axioms L1.deep_limit_free
 #print axioms L1.metadata_trace_scale
+#print axioms L1.baseline_leaks
+#print axioms L1.matched_not_whole
 #print axioms L1.guessed_price_leaks
 #print axioms L1.confirm_scale
 #print axioms L1.text_selected_scale
@@ -25,6 +28,9 @@ import L1.TextExamples
 #print axioms L1.insight_scale
 #print axioms L1.selected_scale
 #print axioms L1.expense_scale
+#print axioms L1.net_scale
+#print axioms L1.period_share_scale
+#print axioms L1.scenario_scale
 #print axioms L1.mean_direction_scale
 #print axioms L1.canonical_scale
 #print axioms L1.rankPreserved

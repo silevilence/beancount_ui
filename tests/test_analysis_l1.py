@@ -31,6 +31,7 @@ FIELDS = {
     "calculate": {"dataset", "operation", "field"},
     "purchase_frequency": {"dataset"},
     "purchase_size": {"dataset"},
+    "expense_share": {"dataset"},
     "simulate_budget": {"dataset", "reduction"},
     "exclude_expense": {"dataset", "month"},
     "add_table": {"dataset"},
@@ -407,7 +408,20 @@ def test_text_inventory(ledger, memo, hide_merchant, hide_note):
     if conditions:
         assert set(fields) == set(stats["required"]) == {"group", "condition"}
         assert groups == {"day", "week", "month", "account"}
-        assert set(catalog) == set(FIELDS) - {"list_accounts", "simulate_budget", "exclude_expense"}
+        assert set(catalog) == set(FIELDS) - {
+            "list_accounts",
+            "simulate_budget",
+            "exclude_expense",
+            "expense_share",
+        }
+        granted = scope.model_copy(update={"compare_period": True})
+        comparison = {
+            t["function"]["name"]: set(t["function"]["parameters"]["properties"])
+            for t in definitions(Book(ledger, granted))
+        }
+        assert comparison == {
+            name: params for name, params in FIELDS.items() if name != "list_accounts"
+        } | {"get_statistics": {"group", "condition"}, "exclude_expense": {"dataset"}}
         return
     assert groups == variants("Basic", "Group") - ({"narration"} if hide_note else set()) - (
         {"transaction_memo", "posting_memo"} if memo == "off" else set()

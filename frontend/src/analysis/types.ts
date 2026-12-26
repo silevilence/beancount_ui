@@ -26,6 +26,7 @@ export interface Term {
 export interface Scope {
   memo?: "off" | "local" | "read";
   conditions?: Term[][];
+  compare_period?: boolean;
   mode: "summary" | "deep";
   start: string;
   end: string;
@@ -198,6 +199,7 @@ export type LocalCalculation =
   | { periods: PurchasePeriod[] }
   | {
       reduction: number;
+      matched?: boolean;
       start: string;
       end: string;
       expense: string;
@@ -221,6 +223,7 @@ export type LocalCalculation =
       simulated_anomaly: boolean | null;
     };
 export interface Finding {
+  matched_net?: boolean;
   local?: LocalCalculation | null;
   top_amount?: string | null;
   top_currency?: string;

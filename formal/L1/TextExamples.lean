@@ -46,6 +46,16 @@ theorem metadata_trace_scale (test : Meta → Bool) (book : Ledger) (k : Nat)
     trace (book.filter fun x => test x.key) ask tape p h := by
   rw [selected_scale, trace_scale _ k pos]
 
+-- Same authorized selection, different unselected refunds. Even the
+-- presence of a ratio slot may reveal the sign of the period denominator.
+theorem baseline_leaks :
+    let selected : Int := 30
+    decide (0 < selected + 10) ≠ decide (0 < selected - 40) := by decide
+
+theorem matched_not_whole :
+    let selected : Int := 30
+    (0 : Int) - selected ≠ 100 - (selected + 10) := by decide
+
 theorem guessed_price_leaks :
     ("价格30元".toList.contains '3') ≠ ("价格60元".toList.contains '3') := by decide
 
@@ -70,6 +80,15 @@ def orders : Ledger :=
 #guard textMatches (orders[0]).key ⟨.merchant, .in, "Cafe|便利店"⟩
 #guard textMatches (orders[0]).key ⟨.posting_memo, .any_contains, "牛奶|面包"⟩
 #guard textMatches (sample[0]).key ⟨.posting_memo, .is_empty, ""⟩
+
+def aliasRow : Meta := {(orders[0]).key with
+  postingMemo := "token", blocked := [.posting_memo], issued := [(.posting_memo,"token")]}
+def aliasTerm : Term := ⟨.posting_memo, .equals, "token"⟩
+
+#guard textMatches aliasRow aliasTerm
+#guard !textMatches {aliasRow with issued := []} aliasTerm
+#guard !textMatches {aliasRow with issued := [(.merchant,"token")]} aliasTerm
+#guard !textMatches aliasRow {aliasTerm with op := .starts_with}
 
 def locked : Scope := {deep with condition := some 11}
 def byCategory : Query := {group := .account, condition := some 11}

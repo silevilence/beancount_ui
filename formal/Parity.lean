@@ -47,4 +47,12 @@ def main : IO Unit := do
   pairs := ("julyWeeks", toJson (weekly (some 7))) :: pairs
   let picked := matched.filter (matchesQuery byCategory)
   pairs := ("textSelection", toJson (picked.map (fun p => p.key.month))) :: pairs
+  let granted := {locked with comparePeriod := true}
+  for (key,op) in [("matchedShare", Insight.expense_share),
+      ("matchedBudget", .simulate_budget .ten false),
+      ("matchedExclude", .exclude_expense none none)] do
+    let some (f,_) := insight granted byCategory op {} matched | throw (IO.userError key)
+    pairs := (key, project f) :: pairs
+  let some net := calculation locked byCategory .sum .net matched | throw (IO.userError "net")
+  pairs := ("matchedNet", project net) :: pairs
   IO.println (Json.mkObj pairs).compress

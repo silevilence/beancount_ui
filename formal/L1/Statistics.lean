@@ -117,7 +117,10 @@ def calculation (s : Scope) (q : Query) (op : Op) (f : Field)
   let ps := (canonical book).filter (matchesQuery q)
   let rows := aggregate s q ps
   guard (rows.length <= 1000)
-  return compute s q op f ps rows
+  let result := compute s q op f ps rows
+  if f == .net && q.matched then
+    return {result with text := "匹配净收支 · " ++ result.text}
+  return result
 
 theorem calculation_scale (s : Scope) (q : Query) (op : Op) (f : Field)
     (book : Ledger) (k : Nat) (h : k > 0) :

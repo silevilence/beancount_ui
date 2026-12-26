@@ -14,7 +14,9 @@ from .privacy import Visibility, opaque
 from .queries import TIME, Book, Dataset, Entry, aggregate
 
 Field = Literal["income", "expenses", "net"]
-Insight = Literal["purchase_frequency", "purchase_size", "simulate_budget", "exclude_expense"]
+Insight = Literal[
+    "purchase_frequency", "purchase_size", "expense_share", "simulate_budget", "exclude_expense"
+]
 Operation = Literal[
     "sum",
     "difference",
@@ -64,10 +66,17 @@ class Finding:
 
     # Browser-only evidence, never projected by visible().
     local: PurchaseDetails | BudgetDetails | ExclusionDetails | None = None
+    matched_net: bool = False
     scenario: str = ""  # Public preset chosen by the model, never a measured ratio.
 
     def visible(self, view: Visibility):
         labels = [view.label(self.group, s) for s in self.labels[:5]]
+
+        def number(index, field, value, unit, label=""):
+            return view.number(
+                self.id, index, field, value, unit, label, matched_net=self.matched_net
+            )
+
         single = self.operation in {"min", "max", "share", "concentration"}
         result = {
             "id": self.id,
@@ -76,12 +85,11 @@ class Finding:
             **({"scenario": self.scenario} if self.scenario else {}),
             "field": self.field,
             "group": self.group,
-            "observation": self.observation,
+            "observation": ("匹配净收支 · " if self.matched_net else "") + self.observation,
             "labels": labels,
             "fastest_growth": [view.label(self.group, s) for s in self.fastest_growth[:5]],
             "value": (
-                view.number(
-                    self.id,
+                number(
                     0,
                     self.operation,
                     self.value,
@@ -94,19 +102,17 @@ class Finding:
             "unit": "%" if self.unit == "%" else view.currency,
         }
         if self.total is not None:
-            result["total"] = view.number(self.id, 0, "total", self.total, view.scope.currency)
+            result["total"] = number(0, "total", self.total, view.scope.currency)
             result["breakdown"] = []
             for i, row in enumerate(self.breakdown):
                 label = view.label(self.group, row["label"])
                 result["breakdown"].append(
                     {
                         "label": label,
-                        "amount": view.number(
-                            self.id, i, "amount", row["amount"], view.scope.currency, label
-                        ),
+                        "amount": number(i, "amount", row["amount"], view.scope.currency, label),
                         "share": result["value"]
                         if i == 0
-                        else view.number(self.id, i, "share", row["share"], "%", label),
+                        else number(i, "share", row["share"], "%", label),
                     }
                 )
         if self.operation == "contribution" and self.labels:
@@ -115,15 +121,11 @@ class Finding:
                 row = self.rows[i]
                 change = {
                     "label": label,
-                    "difference": view.number(
-                        self.id, i, "difference", row["difference"], self.unit, label
-                    ),
+                    "difference": number(i, "difference", row["difference"], self.unit, label),
                 }
                 for field in ("growth", "contribution"):
                     if row[field] is not None:
-                        change[field] = view.number(
-                            self.id, i, "change_" + field, row[field], "%", label
-                        )
+                        change[field] = number(i, "change_" + field, row[field], "%", label)
                 result["changes"].append(change)
         return result
 

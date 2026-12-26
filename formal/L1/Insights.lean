@@ -11,6 +11,7 @@ inductive Preset where
 inductive Insight where
   | purchase_frequency
   | purchase_size
+  | expense_share
   | simulate_budget (preset : Preset) (excludedByUser : Bool)
   | exclude_expense (month : Option Nat) (receipt : Option Nat)
   deriving Repr, DecidableEq
@@ -123,10 +124,26 @@ def runInsight (s : Scope) (q : Query) (op : Insight) (b : Budget)
   | .purchase_frequency | .purchase_size =>
     guard (timeGroup q.group)
     return (purchases s q selected rows (op == .purchase_size), b)
+  | .expense_share =>
+    guard ((q.condition.isNone || s.comparePeriod) && (q.matched || category q))
+    let period := book.filter fun p => q.month.all (· == p.key.month)
+    if (subtotal "" period).expenses <= 0 || (subtotal "" selected).expenses < 0 then
+      return ({text := "同期净支出非正或匹配净支出为负，无法计算占比"}, b)
+    return ({text := "匹配净支出占同期全部净支出的比例，含退款", slot := .percent}, b)
   | .simulate_budget preset excluded =>
-    guard (q.filters.isEmpty && q.condition.isNone && category q && !excluded)
+    guard ((q.condition.isNone || s.comparePeriod) && !excluded)
+    if q.matched then
+      if (subtotal "" selected).expenses <= 0 then
+        return ({text := "匹配净支出非正，无法模拟"}, b)
+      return ({text := "仅调低匹配净支出，其余收支不变", slot := .money}, b)
+    guard (category q)
     return (simulate selected preset, b)
   | .exclude_expense m receipt =>
+    if q.matched && receipt.isNone then
+      guard ((q.condition.isNone || s.comparePeriod) && (m.isNone || m == q.month))
+      if (subtotal "" selected).expenses <= 0 then
+        return ({text := "匹配净支出非正，无法模拟"}, b)
+      return ({text := "仅排除匹配支出分录，含匹配退款，其余收支不变", slot := .money}, b)
     guard (q.filters.isEmpty && q.condition.isNone)
     guard (m.isNone || q.month.isNone || m == q.month)
     let requested := m.orElse fun _ => q.month
@@ -185,6 +202,36 @@ theorem expense_scale (book : Ledger) (k : Nat) :
     simp only [subtotal, scale, List.map_cons, List.sum_cons] at *
     rw [ih, Int.mul_add]
     cases p.key.income <;> simp
+
+theorem net_scale (book : Ledger) (k : Nat) :
+    (subtotal "" (scale k book)).atField .net =
+      (k : Int) * (subtotal "" book).atField .net := by
+  have h : (subtotal "" (scale k book)).income = (k : Int) * (subtotal "" book).income := by
+    induction book with
+    | nil => simp [subtotal, scale]
+    | cons p ps ih =>
+      simp only [subtotal, scale, List.map_cons, List.sum_cons] at *
+      rw [ih, Int.mul_add]
+      cases p.key.income <;> simp [Int.mul_neg]
+  simp only [Row.atField, h, expense_scale, Int.mul_sub]
+
+-- Compare ratios by cross multiplication. No division or rounded decisions.
+theorem period_share_scale (q : Query) (book period : Ledger) (k : Nat) :
+    (subtotal "" ((scale k book).filter (matchesQuery q))).expenses *
+      (subtotal "" period).expenses =
+    (subtotal "" (book.filter (matchesQuery q))).expenses *
+      (subtotal "" (scale k period)).expenses := by
+  rw [text_selected_scale, expense_scale, expense_scale]
+  simp only [Int.mul_assoc, Int.mul_left_comm]
+
+-- Numerator in hundredths of a tick, including complete removal (pct = 100).
+def scenarioNet (q : Query) (period : Ledger) (pct : Int) :=
+  (subtotal "" period).atField .net * 100 +
+    (subtotal "" (period.filter (matchesQuery q))).expenses * pct
+
+theorem scenario_scale (q : Query) (period : Ledger) (pct : Int) (k : Nat) :
+    scenarioNet q (scale k period) pct = (k : Int) * scenarioNet q period pct := by
+  simp only [scenarioNet, text_selected_scale, net_scale, expense_scale, Int.mul_add, Int.mul_assoc]
 
 theorem direction_scale (a b : Int) (k : Nat) (h : 0 < k) :
     change (k * a) (k * b) = change a b := by

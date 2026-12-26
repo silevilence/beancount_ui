@@ -13,7 +13,7 @@ def textMatches (m : Meta) (t : Term) : Bool :=
     | .transaction_memo => m.transactionMemo
     | .posting_memo => m.postingMemo
   if m.blocked.contains t.field then
-    t.op == .equals && !value.isEmpty && value == t.word
+    t.op == .equals && !value.isEmpty && value == t.word && m.issued.contains (t.field,t.word)
   else if t.op == .is_empty then value.isEmpty
   else !value.isEmpty && match t.op with
     | .equals => value == t.word
@@ -24,6 +24,12 @@ def textMatches (m : Meta) (t : Term) : Bool :=
     | .is_empty => false
     | .in => (t.word.splitOn "|").contains value
     | .any_contains => (t.word.splitOn "|").any fun w => value.contains w
+
+theorem blocked_requires_grant (m : Meta) (t : Term)
+    (hidden : m.blocked.contains t.field = true) (hit : textMatches m t = true) :
+    t.op = .equals ∧ m.issued.contains (t.field, t.word) = true := by
+  simp only [textMatches, hidden, if_true, Bool.and_eq_true, beq_iff_eq] at hit
+  exact ⟨hit.1.1.1, hit.2⟩
 
 def matchesAll (cs : Conditions) (m : Meta) :=
   cs.all fun clause => clause.any (textMatches m)

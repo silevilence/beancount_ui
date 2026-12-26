@@ -9,7 +9,13 @@ from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 from .answers import AnswerIssue, one_preset
 from .calculations import Calculation, calculate
 from .conditions import Filters, Term
-from .insights import REDUCTIONS, budget_excluded, exclude_expense, purchases, simulate_budget
+from .insights import (
+    REDUCTIONS,
+    budget_excluded,
+    exclude_expense,
+    period_analysis,
+    purchases,
+)
 from .privacy import QueryBudget, Visibility, monthly_extremes, opaque
 from .queries import GROUPS, Book, Query, StatsRequest
 from .report import Chart, Layout, Section, Table
@@ -36,6 +42,7 @@ ANALYSES = {
     "calculate": Compute,
     "purchase_frequency": Table,
     "purchase_size": Table,
+    "expense_share": Table,
     "simulate_budget": Budget,
     "exclude_expense": Exclusion,
 }
@@ -67,6 +74,7 @@ LABELS = {
     "calculate": "计算统计量与变化",
     "purchase_frequency": "比较消费笔数和频率",
     "purchase_size": "比较单次消费和中位数",
+    "expense_share": "计算匹配支出占同期全部支出的比例",
     "simulate_budget": "模拟调减预算和结余",
     "exclude_expense": "模拟排除支出并复算结余",
     "query_bql": "查询授权分录",
@@ -93,7 +101,15 @@ def tool(name, description, params=Empty):
 
 
 FILTERS = TypeAdapter(Filters)
-LOCKED_OUT = {"list_accounts", "simulate_budget", "exclude_expense", "query_bql"}
+
+
+def locked_out(book: Book):
+    if not book.scope.conditions:
+        return set()
+    denied = {"list_accounts", "query_bql"}
+    if not book.scope.compare_period:
+        denied.update(("simulate_budget", "exclude_expense", "expense_share"))
+    return denied
 
 
 def definitions(book: Book):
@@ -136,7 +152,20 @@ def definitions(book: Book):
     )
     if not book.scope.deep:
         del exclude["function"]["parameters"]["properties"]["receipt"]
+    if book.scope.conditions:
+        exclude["function"]["parameters"]["properties"] = {
+            "dataset": Exclusion.model_json_schema()["properties"]["dataset"]
+        }
+        exclude["function"]["description"] = "只排除已确认条件匹配的支出分录，按授权时段复算。"
+    else:
+        exclude["function"]["description"] += "按文字或商家筛选时只传 dataset，排除匹配支出分录。"
     result = [
+        tool(
+            "expense_share",
+            "计算筛选结果净支出占同期同币种全部净支出的比例。"
+            "传已筛选文字、商家或具体支出科目的 dataset。",
+            Table,
+        ),
         tool("get_ledger_info", "查看报告允许的账本日期范围和币种"),
         tool("list_accounts", "查看范围内的实际收支科目。过滤科目请使用这里的完整名称"),
         stats,
@@ -164,7 +193,7 @@ def definitions(book: Book):
         ),
         tool(
             "simulate_budget",
-            "用只筛选一个具体支出科目的 dataset 模拟降低预算，其他收支不变。"
+            "用按文字、商家或单个具体支出科目筛选的 dataset 模拟降低预算，其他收支不变。"
             "仅选未被用户排除的科目和一个预设比例。本地显示节省额和同期完整结余。",
             Budget,
         ),
@@ -187,7 +216,7 @@ def definitions(book: Book):
         tool("finish_report", "仅在生成报告或追加图表时调用，结束本轮"),
     ]
     if book.scope.conditions:
-        result = [t for t in result if t["function"]["name"] not in LOCKED_OUT]
+        result = [t for t in result if t["function"]["name"] not in locked_out(book)]
     if book.scope.allow_bql:
         result.append(
             tool(
@@ -302,7 +331,7 @@ class Tools:
         }
 
     def dispatch(self, name: str, args: dict):
-        if self.condition and name in LOCKED_OUT:
+        if name in locked_out(self.book):
             raise ValueError("本地条件只允许汇总")
         if name in {"add_metric", "add_chart", "add_table", "add_section"}:
             return Outcome(self.layout.add(name, args))
@@ -328,7 +357,11 @@ class Tools:
                 raise AnswerIssue("不能用全期汇总代表刚才的月份，请按 focus_month 查询。")
             if name in {"purchase_frequency", "purchase_size"}:
                 return self.record(purchases(self.book, data, name))
+            if name == "expense_share":
+                return self.record(period_analysis(self.book, data, name))
             if name == "exclude_expense":
+                if self.condition and set(args) != {"dataset"}:
+                    raise ValueError("不可扩展本地条件")
                 if not self.book.scope.deep and "receipt" in args:
                     raise ValueError("汇总分析不支持单笔模拟")
                 scenario = exclude_expense(
@@ -341,17 +374,26 @@ class Tools:
                 )
                 return self.record(scenario)
             if name == "simulate_budget":
-                if budget_excluded(data.spec.account, self.questions):
+                accounts = {data.spec.account}
+                if data.spec.matched:
+                    accounts.update(
+                        e.account
+                        for e in self.book.matching(data.spec)[2]
+                        if e.account.startswith("Expenses:")
+                    )
+                if any(budget_excluded(account, self.questions) for account in accounts):
                     raise AnswerIssue("用户已排除该科目，请尊重限制，改用允许的科目或直接回答。")
                 if one_preset(self.layout.question) and any(
                     f.operation == name and f.id not in self.layout.prior
                     for f in self.layout.findings.values()
                 ):
                     return Outcome({"unavailable": "本轮只选一个档位，请直接说明已选方案。"})
-                return self.record(simulate_budget(self.book, data, params.reduction))
-            if params.field == "net" and data.spec.filters:
-                raise ValueError("局部匹配不能计算整体结余")
-            if params.field == "net" and (data.spec.account or data.spec.merchant):
+                return self.record(period_analysis(self.book, data, name, params.reduction))
+            if params.field == "net" and data.spec.matched:
+                result = calculate(self.book, data, params)
+                result.matched_net = True
+                return self.record(result)
+            if params.field == "net" and data.spec.account:
                 if data.spec.group != "month":
                     raise AnswerIssue("结余需同时包含收支。请使用不筛选科目和商家的月度查询。")
                 # Never treat a single side of the ledger as net income. Reuse

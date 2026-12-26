@@ -61,9 +61,9 @@ class Term(BaseModel):
         if self.op == "ends_with":
             return text.endswith(word)
         if self.op == "in":
-            return text in word.split("|")
+            return any(text == w.casefold() for w in self.words)
         if self.op == "any_contains":
-            return any(w in text for w in word.split("|"))
+            return any(w.casefold() in text for w in self.words)
         return False
 
     @property

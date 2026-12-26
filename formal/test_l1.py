@@ -25,8 +25,11 @@ REQUIRED = {
     "hidden_search_leaks",
     "raw_memo_leaks",
     "matched_row_leaks",
+    "blocked_requires_grant",
     "deep_limit_free",
     "metadata_trace_scale",
+    "baseline_leaks",
+    "matched_not_whole",
     "guessed_price_leaks",
     "confirm_scale",
     "text_selected_scale",
@@ -39,6 +42,9 @@ REQUIRED = {
     "insight_scale",
     "selected_scale",
     "expense_scale",
+    "net_scale",
+    "period_share_scale",
+    "scenario_scale",
     "mean_direction_scale",
     "decisions_scale",
     "step_safe",
@@ -180,7 +186,7 @@ def test_public_decisions_match_lean(built, tmp_path):
             }
         )
     )
-    local = Tools(Book(ledger, locked))
+    local = Tools(Book(ledger, locked.model_copy(update={"compare_period": True})))
     dataset = local.dispatch(
         "get_statistics", {"group": "account", "condition": local.info()["condition"]}
     ).data
@@ -188,6 +194,13 @@ def test_public_decisions_match_lean(built, tmp_path):
 
     evidence = source(local.view, local.layout.datasets[dataset["id"]])
     actual["textSelection"] = [int(row["label"][5:7]) for row in evidence["details"]]
+    for key, name, args in [
+        ("matchedNet", "calculate", dict(field="net", operation="sum")),
+        ("matchedShare", "expense_share", {}),
+        ("matchedBudget", "simulate_budget", dict(reduction="ten_percent")),
+        ("matchedExclude", "exclude_expense", {}),
+    ]:
+        actual[key] = projection(local.dispatch(name, dict(dataset=dataset["id"], **args)).data)
     assert actual == expected
 
 
@@ -211,7 +224,8 @@ EXCLUDED = {
     "rewrite": ("hidden_search_leaks", None),
     "bql": ("threshold_leaks", None),
     "arbitrary": ("备注", {"filters": [[{"field": "merchant", "op": "regex", "word": ".*"}]]}),
-    "local_net": ("备注", None),
+    "baseline": ("baseline_leaks", None),
+    "local_net": ("matched_not_whole", None),
     "guessed_label": (
         "guessed_price_leaks",
         {"filters": [[{"field": "merchant", "op": "contains", "word": "500ml"}]]},
@@ -225,7 +239,8 @@ def check_exclusions(text):
     assert len(rows) == len(EXCLUDED) + 1
     found = {}
     for row in rows[1:]:
-        code, operation, reason, explanation, alternative = map(str.strip, row)
+        code, operation, reason, explanation, alternative, dimension = map(str.strip, row)
+        assert dimension in {"金额保护", "内容隐私", "行为隐私", "计算正确性", "系统资源"}
         assert operation and explanation and alternative
         if reason == "备注":
             assert len(explanation) >= 15
@@ -293,7 +308,12 @@ def test_excluded_operations(code, tmp_path):
         assert data["rows"]
         with pytest.raises(ValueError):
             if code == "local_net":
-                tools.dispatch("calculate", dict(dataset=data["id"], field="net", operation="sum"))
+                token = tools.dispatch(
+                    "calculate", dict(dataset=data["id"], field="net", operation="sum")
+                ).data["value"]
+                tools.dispatch("finish_answer", {"text": "整体结余为" + token})
+            elif code == "baseline":
+                tools.dispatch("expense_share", dict(dataset=data["id"]))
             elif code == "rewrite":
                 tools.dispatch("get_statistics", args | {"month": "2026-01"})
             else:

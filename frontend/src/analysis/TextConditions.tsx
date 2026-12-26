@@ -71,7 +71,10 @@ export function TextConditions({
     const next = clauses
       .map((c, k) => (k === i ? terms : c))
       .filter((c) => c.length);
-    change({ conditions: next.length ? next : undefined });
+    change({
+      conditions: next.length ? next : undefined,
+      compare_period: next.length ? scope.compare_period : undefined,
+    });
   }
   return (
     <section className="ar-conditions">
@@ -213,6 +216,16 @@ export function TextConditions({
         <p>
           组内满足任一条件，组间必须全部满足。启用后只按日、周、月或科目汇总，不发送条件原文或命中流水。
         </p>
+      )}
+      {clauses.length > 0 && (
+        <label>
+          <input
+            type="checkbox"
+            checked={!!scope.compare_period}
+            onChange={(e) => change({ compare_period: e.target.checked })}
+          />
+          允许用同期全部收支计算占比和模拟结余
+        </label>
       )}
       {invalidConditions(scope) && (
         <p role="alert">请检查字段授权和关键词。分隔符两侧不能留空格或空词。</p>

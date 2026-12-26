@@ -43,7 +43,11 @@ function toolTitle(label: string, detail: ToolDetail) {
     if (group) return (args.month ? args.month + " · " : "") + group + account;
   }
   if (detail.name === "calculate") {
-    const field = fields[(args.field || "expenses") as Field];
+    const field =
+      args.field === "net" &&
+      String(detail.result.observation).startsWith("匹配净收支")
+        ? "匹配净收支"
+        : fields[(args.field || "expenses") as Field];
     const operation =
       args.operation === "share" ? "占比" : calculations[args.operation];
     if (field && operation) return "计算" + field + operation;

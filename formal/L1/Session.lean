@@ -98,8 +98,7 @@ def toolStep (d : Decisions) (p : Public) (a : Action) (draws : List Nat) :
             {register p id slots with budget := b, sources := (id, q) :: p.sources})
   | .calculate id op field =>
     let q ← lookup id
-    guard (field != .net || (q.condition.isNone && q.filters.isEmpty))
-    let filteredNet := field == .net && (q.account.isSome || q.merchant.isSome)
+    let filteredNet := field == .net && !q.matched && q.account.isSome
     let full : Query := {group := .month, month := q.month}
     if filteredNet then
       guard (q.group == .month && p.sources.any (fun (key, old) => active p key && old == full))

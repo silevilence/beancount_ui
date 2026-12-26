@@ -5,7 +5,7 @@ namespace L1.Examples
 def scope : Scope := {deep := false, hideNote := true, hideMerchant := true, months := [1,2,3,4,5]}
 
 def cost (m : Nat) (x : Int) (a : String := "Expenses:Food") : Posting :=
-  ⟨⟨m,m,m,m,a,"Cafe","lunch",false,"","",false,[]⟩,x⟩
+  ⟨⟨m,m,m,m,a,"Cafe","lunch",false,"","",false,[],[]⟩,x⟩
 
 def data : Ledger := [cost 1 50, cost 2 50, cost 4 600, cost 5 50]
 

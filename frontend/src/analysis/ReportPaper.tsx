@@ -78,9 +78,11 @@ function table(headings: string[], rows: ReactNode[][]) {
   );
 }
 function DataTable({
+  matched,
   rows,
   group,
 }: {
+  matched: boolean;
   rows: Row[];
   group: Source["spec"]["group"];
 }) {
@@ -101,7 +103,7 @@ function DataTable({
         : []),
       "收入",
       "支出",
-      "结余",
+      matched ? "匹配净收支" : "结余",
     ],
     rows.map((row) => [
       row.label || "未填写",
@@ -163,9 +165,12 @@ function ChangeTable({ finding, scope }: { finding: Finding; scope: Scope }) {
   );
 }
 
+function measureName(f: Finding) {
+  return f.matched_net ? "匹配净收支" : fields[f.field];
+}
 function description(f: Finding) {
   if (analysisTitle(f)) return analysisSummary(f);
-  const subject = fields[f.field] + calculations[f.operation];
+  const subject = measureName(f) + calculations[f.operation];
   const value =
     f.value === null
       ? ""
@@ -179,7 +184,7 @@ function description(f: Finding) {
   if (f.top_amount != null && f.top_currency) {
     return [
       labels,
-      fields[f.field] + " " + amount(f.top_amount, f.top_currency),
+      measureName(f) + " " + amount(f.top_amount, f.top_currency),
       "占比 " + value,
       f.operation === "concentration" ? f.observation : "",
     ]
@@ -276,7 +281,7 @@ function insight(turn: ReportTurn, scope: Scope) {
     ]
       .filter(Boolean)
       .join(" · ");
-    const measure = (target ? " " + target + " " : "") + fields[fact.field];
+    const measure = (target ? " " + target + " " : "") + measureName(fact);
     const comparison =
       monthName(scope.end, scope) +
       measure +
@@ -306,7 +311,7 @@ function insight(turn: ReportTurn, scope: Scope) {
     if (row && !conditions(data))
       sentences.push(
         monthName(row.label, scope) +
-          fields[fact.field] +
+          measureName(fact) +
           " " +
           amount(row[fact.field], scope.currency) +
           "，偏离中位数，建议核对。",
@@ -336,10 +341,10 @@ export function summary(turn: ReportTurn) {
         ? "建议核对 " +
           focus.finding.labels.slice(0, 3).join("、") +
           " 的" +
-          fields[focus.finding.field] +
+          measureName(focus.finding) +
           "。"
         : "";
-    return label + " 的" + fields[f.field] + "增量最大。" + check;
+    return label + " 的" + measureName(f) + "增量最大。" + check;
   }
   const section = turn.blocks.find((b) => b.kind === "section");
   return section?.kind === "section"
@@ -352,10 +357,15 @@ function labelFor(block: Block, data: Source) {
   if (block.kind === "section")
     return (
       analysisTitle(block.finding) ||
-      fields[block.finding.field] + calculations[block.finding.operation]
+      measureName(block.finding) + calculations[block.finding.operation]
     );
   if (block.kind === "table") return group + "明细";
-  const series = block.field === "both" ? "收支" : fields[block.field];
+  const series =
+    block.field === "both"
+      ? "收支"
+      : block.field === "net" && (data.spec.condition || data.spec.merchant)
+        ? "匹配净收支"
+        : fields[block.field];
   return block.kind === "pie"
     ? series + "构成"
     : group + series + (block.kind === "line" ? "趋势" : "对比");
@@ -458,7 +468,11 @@ function Panel({
           {chart && !show ? (
             <Chart data={data} block={block} unit={unit} />
           ) : (
-            <DataTable rows={data.rows} group={data.spec.group} />
+            <DataTable
+              matched={!!(data.spec.condition || data.spec.merchant)}
+              rows={data.rows}
+              group={data.spec.group}
+            />
           )}
         </>
       )}
@@ -480,13 +494,21 @@ function Panel({
             </p>
           )}
           {data.query && <pre>{data.query}</pre>}
-          <DataTable rows={data.rows} group={data.spec.group} />
+          <DataTable
+            matched={!!(data.spec.condition || data.spec.merchant)}
+            rows={data.rows}
+            group={data.spec.group}
+          />
           {data.details.length > 0 && (
             <details>
               <summary>
                 核对来源流水{data.more_details ? "（仅前 100 条）" : ""}
               </summary>
-              <DataTable rows={data.details} group="transactions" />
+              <DataTable
+                matched={!!(data.spec.condition || data.spec.merchant)}
+                rows={data.details}
+                group="transactions"
+              />
             </details>
           )}
           <small>使用生成时的本地数据，不会调用模型。</small>

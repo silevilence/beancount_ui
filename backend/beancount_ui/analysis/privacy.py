@@ -123,6 +123,7 @@ class Reference:
     value: str
     unit: str
     label: str = ""
+    matched_net: bool = False
 
 
 def opaque(prefix):
@@ -281,7 +282,17 @@ class Visibility:
             raise ValueError("请使用当前分析返回的科目或商家")
         return value
 
-    def number(self, dataset: str, index: int, field: str, value: str, unit: str, label: str = ""):
+    def number(
+        self,
+        dataset: str,
+        index: int,
+        field: str,
+        value: str,
+        unit: str,
+        label: str = "",
+        *,
+        matched_net: bool = False,
+    ):
         if not self.scope.protect:
             return value
         key = dataset, index, field
@@ -291,7 +302,7 @@ class Visibility:
             )
             token = "{{" + alias + "}}"
             self.tokens[key] = token
-            self.values[token] = Reference(dataset, field, value, unit, label)
+            self.values[token] = Reference(dataset, field, value, unit, label, matched_net)
         return self.tokens[key]
 
     def resolve(self, token: str) -> Reference:
@@ -350,6 +361,7 @@ class Visibility:
                     row[field],
                     result.currency,
                     item.get("merchant", item["label"]),
+                    matched_net=field == "net" and result.spec.matched,
                 )
             rows.append(item)
         return {

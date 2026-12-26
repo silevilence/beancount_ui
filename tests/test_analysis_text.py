@@ -284,7 +284,26 @@ def test_text_requests_and_history_match_on_paired_ledgers(tmp_path, monkeypatch
                 return reply(("get_statistics", args))
             if n == 2:
                 data = json.loads(body["messages"][-1]["content"])
-                return reply(("add_table", {"dataset": data["id"]}))
+                key = {"dataset": data["id"]}
+                return reply(
+                    ("calculate", key | {"operation": "sum", "field": "net"}),
+                    ("expense_share", key),
+                    ("simulate_budget", key | {"reduction": "ten_percent"}),
+                    ("exclude_expense", key),
+                    ("add_table", key),
+                )
+            if n == 3:
+                results = [
+                    json.loads(m["content"]) for m in body["messages"] if m["role"] == "tool"
+                ]
+                assert [r["operation"] for r in results[1:5]] == [
+                    "sum",
+                    "expense_share",
+                    "simulate_budget",
+                    "exclude_expense",
+                ]
+                assert all("local" not in r for r in results)
+                assert results[2]["value"].startswith("{{p_")
             if n == 5 and mode == "read":
                 return reply(("get_statistics", {"group": "transactions"}))
             return reply(("finish_report", {}))
@@ -293,6 +312,7 @@ def test_text_requests_and_history_match_on_paired_ledgers(tmp_path, monkeypatch
             flags = MONTH | {"memo": mode}
             if mode == "local":
                 flags["conditions"] = [[term("饮品500ml")]]
+                flags["compare_period"] = True
             params, state, calls = setup_run(client, monkeypatch, model, flags, "按月汇总")
             for turn in range(2):
                 if turn:
@@ -357,6 +377,10 @@ def test_deep_combinations_and_exact_references(orders):
     rows = query(group="transactions")["rows"]
     alias = rows[1]["posting_memo"]
     assert alias.startswith("分录备注_")
+    other = Tools(tools.book)
+    assert not other.dispatch(
+        "get_statistics", dict(group="month", filters=[[term(alias, op="equals")]])
+    ).data["rows"]
     for word in ["酸", "奶", "酸奶", "机", "包", "面", "纸", "抽", "抽纸", "酸奶机"]:
         query(
             group="account",
@@ -395,3 +419,91 @@ def test_empty_and_private_alternatives(orders):
         .filters[0][0]
         .matches("")
     )
+
+
+@pytest.mark.parametrize("local", [True, False])
+def test_matched_analysis(orders, local):
+    from beancount_ui.analysis.tools import Tools
+
+    args = (
+        {"memo": "local", "conditions": DAIRY, "compare_period": True}
+        if local
+        else {"memo": "read"}
+    )
+    tools = Tools(Book(orders, Scope(**MONTH, **args)))
+    criteria = (
+        {"condition": tools.condition}
+        if local
+        else {"filters": [[term("淘宝", "merchant")]], "account": "Expenses:Food"}
+    )
+    if not local:
+        tools.dispatch("list_accounts", {})
+    key = tools.dispatch("get_statistics", {"group": "month", **criteria}).data["id"]
+
+    def run(name, **kwargs):
+        result = tools.dispatch(name, dict(dataset=key, **kwargs)).data
+        assert "119.80" not in str(result) and "18.00" not in str(result)
+        return tools.layout.findings[result["id"]]
+
+    net = run("calculate", operation="sum", field="net")
+    assert net.value == "-18.00" and net.matched_net
+    from beancount_ui.analysis.inline import resolve_answer
+
+    for wrong in ("收入", "支出", "整体结余"):
+        with pytest.raises(ValueError):
+            resolve_answer(wrong + "为" + net.visible(tools.view)["value"], tools.view)
+    assert run("expense_share").value == "15.03"
+    saving = run("simulate_budget", reduction="ten_percent")
+    assert saving.value == "1.80" and saving.local.simulated_net == "-118.00"
+    excluded = run("exclude_expense")
+    assert excluded.value == "18.00" and excluded.local.simulated_net == "-101.80"
+    with pytest.raises(ValueError):
+        run("exclude_expense", receipt="tx_aaaaaaaa")
+    tools.questions.append("不要动餐饮")
+    with pytest.raises(ValueError):
+        run("simulate_budget", reduction="ten_percent")
+    with pytest.raises(ValueError):
+        tools.dispatch("finish_answer", {"text": "整体结余为" + net.visible(tools.view)["value"]})
+
+
+def test_locked_baseline_is_optional(orders):
+    from beancount_ui.analysis.tools import Tools, definitions
+
+    tools = Tools(Book(orders, Scope(**MONTH, memo="local", conditions=DAIRY)))
+    data = tools.dispatch("get_statistics", {"group": "account", "condition": tools.condition}).data
+    for name in ("expense_share", "simulate_budget", "exclude_expense"):
+        assert name not in {t["function"]["name"] for t in definitions(tools.book)}
+        with pytest.raises(ValueError):
+            tools.dispatch(name, {"dataset": data["id"]})
+    assert tools.dispatch(
+        "calculate", {"dataset": data["id"], "field": "net", "operation": "sum"}
+    ).data["value"]
+
+
+def test_net_growth_binding_and_nonpositive_denominator(orders):
+    from beancount_ui.analysis.inline import resolve_answer
+    from beancount_ui.analysis.tools import Tools
+
+    with (orders.settings.ledger_dir / "txs/2026/08.bean").open("a", encoding="utf-8") as out:
+        out.write("""
+2026-07-01 * "淘宝" "退款"
+  Expenses:Food -1.00 CNY
+  Assets:Cash
+""")
+    tools = Tools(Book(orders, Scope(**(MONTH | {"start": "2026-07-01"}))))
+
+    def data(**args):
+        return tools.dispatch(
+            "get_statistics", dict(group="month", filters=[[term("退款", "narration")]], **args)
+        ).data["id"]
+
+    key = data()
+    token = tools.dispatch("calculate", dict(dataset=key, operation="growth", field="net")).data[
+        "value"
+    ]
+    assert "100.00%" in resolve_answer("匹配净收支增幅为" + token, tools.view)[1]
+    with pytest.raises(ValueError):
+        resolve_answer("匹配净收支占比为" + token, tools.view)
+    for source in (key, data(month="2026-07")):
+        assert tools.dispatch("expense_share", dict(dataset=source)).data["value"] is None
+        assert tools.dispatch("exclude_expense", dict(dataset=source)).data["value"] is None

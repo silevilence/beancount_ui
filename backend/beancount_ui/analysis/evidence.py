@@ -28,6 +28,11 @@ class BudgetDetails(BalanceChange):
 
 
 @dataclass(frozen=True)
+class MatchedBudgetDetails(BudgetDetails):
+    matched: bool = True
+
+
+@dataclass(frozen=True)
 class Receipt:
     row: int
     merchant: str

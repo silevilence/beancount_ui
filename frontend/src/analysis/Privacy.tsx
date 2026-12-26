@@ -118,7 +118,12 @@ export function PrivacyControls({
             change(
               v === "deep"
                 ? { mode: "deep" }
-                : { mode: "summary", memo: undefined, conditions: undefined },
+                : {
+                    mode: "summary",
+                    memo: undefined,
+                    conditions: undefined,
+                    compare_period: undefined,
+                  },
             );
         }}
       />
@@ -310,6 +315,8 @@ export function PreviewDialog({
           <pre>{preview.condition_label}</pre>
           <p>
             确认后，模型只能按日、周、月或科目汇总匹配结果。条件用代号替代，统计仍可能透露购买习惯。
+            {scope.compare_period &&
+              "已允许用同期全部收支计算占比和模拟结余。模型可得知占比能否计算，基准金额仅在本地展示。"}
           </p>
         </>
       )}

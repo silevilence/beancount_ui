@@ -38,6 +38,8 @@ structure Meta where
   -- Private preprocessing of a confirmed condition. Never a response field.
   selected : Bool := false
   blocked : List TextField := []
+  -- Per-query projection of the host's field-bound alias registry.
+  issued : List (TextField × String) := []
   deriving Repr, DecidableEq
 
 structure Posting where
@@ -114,6 +116,7 @@ structure Scope where
   calendar : List (Nat × Nat × Nat) := []  -- day, week, month
   shortMonths : List Nat := []
   readMemo : Bool := false
+  comparePeriod : Bool := false
   condition : Option Nat := none
   deriving Repr, DecidableEq
 
@@ -133,6 +136,9 @@ structure Query where
 inductive Field where
   | income | expenses | net
   deriving Repr, DecidableEq
+
+def Query.matched (q : Query) : Bool :=
+  q.condition.isSome || !q.filters.isEmpty || q.merchant.isSome
 
 inductive Op where
   | sum | difference | mean | median | min | max | stddev | share | growth

@@ -110,7 +110,11 @@ export function Metrics({
           >
             <span>
               <i style={{ background: colors[k] }} />
-              {k === "net" ? "净结余" : "总" + fields[k]}
+              {k === "net"
+                ? data.spec.condition || data.spec.merchant
+                  ? "匹配净收支"
+                  : "净结余"
+                : "总" + fields[k]}
             </span>
             <strong>{value}</strong>
             {timeline && (
@@ -126,10 +130,12 @@ export function Metrics({
   );
 }
 function Lines({
+  matched,
   rows,
   field,
   unit,
 }: {
+  matched: boolean;
   rows: Row[];
   field: Field | "both";
   unit: string;
@@ -150,10 +156,12 @@ function Lines({
   const intervals = Math.round(span / step);
   const x = (i: number) => (i * 500) / (rows.length - 1);
   const y = (v: number) => (200 * (upper - v)) / span;
+  const measure = (k: Field) =>
+    matched && k === "net" ? "匹配净收支" : fields[k];
   const caption = (row: Row) =>
     row.label +
     " · " +
-    keys.map((k) => fields[k] + " " + amount(row[k], unit)).join(" · ");
+    keys.map((k) => measure(k) + " " + amount(row[k], unit)).join(" · ");
   const compact = rows.every(
     (r) =>
       r.label.length === 7 && r.label.slice(0, 4) === rows[0].label.slice(0, 4),
@@ -169,7 +177,7 @@ function Lines({
         {keys.map((k) => (
           <span key={k}>
             <i className={k} style={{ background: colors[k] }} />
-            {fields[k]}
+            {measure(k)}
           </span>
         ))}
       </div>
@@ -365,7 +373,14 @@ export function Chart({
   unit: string;
 }) {
   if (block.kind === "line")
-    return <Lines field={block.field} rows={data.rows} unit={unit} />;
+    return (
+      <Lines
+        matched={!!(data.spec.condition || data.spec.merchant)}
+        field={block.field}
+        rows={data.rows}
+        unit={unit}
+      />
+    );
   const field = block.field === "both" ? "expenses" : block.field;
   return block.kind === "pie" ? (
     <Pie data={data} field={field} unit={unit} />

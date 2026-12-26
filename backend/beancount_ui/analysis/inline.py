@@ -4,6 +4,7 @@ import re
 
 from .answers import AnswerIssue, reply_format
 from .calculations import Calculation, Finding, calculate
+from .conditions import describe
 from .privacy import Reference, Visibility, normalized
 from .queries import Dataset
 
@@ -46,6 +47,10 @@ def check_binding(before: str, ref: Reference):
     measure = re.search(
         r"(收入|支出|结余|占比|增幅|增长率)(?:合计|总额|为|是|约|达|[：:\s])*$", clause
     )
+    if ref.matched_net and (
+        "结余" in re.split(r"[,，]", clause)[-1] or (measure and measure[1] in ("收入", "支出"))
+    ):
+        raise AnswerIssue("请将此项表述为匹配净收支，不能用来表示整体结余。")
     if measure:
         if ref.field in FIELDS and measure[1] != FIELDS[ref.field]:
             raise invalid_reference()
@@ -102,8 +107,18 @@ def resolve_answer(text: str, view: Visibility) -> tuple[str, str, set[tuple[str
 
 def local_summary(finding: Finding, data: Dataset) -> str:
     """A compact, deterministic supplement if a model only describes the ranking."""
-    field = FIELDS[finding.field]
-    scope = " · ".join(s for s in (data.spec.month, data.spec.account, data.spec.merchant) if s)
+    field = "匹配净收支" if finding.matched_net else FIELDS[finding.field]
+    spec = data.spec
+    scope = " · ".join(
+        s
+        for s in (
+            spec.month,
+            spec.account,
+            spec.merchant,
+            describe(spec.filters) if spec.filters else "",
+        )
+        if s
+    )
     prefix = (scope + " · " if scope else "") + field
     if finding.breakdown:
         lines = [f"{prefix}合计 {finding.total} {data.currency}，按金额从高到低"]
